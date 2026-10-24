@@ -5,6 +5,9 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.Checkbox
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -133,6 +136,13 @@ fun NetDiskScreen(
 ) {
     val colors = AppTheme.colors
     val state by viewModel.uiState.collectAsState()
+    val manager: DriveManagementViewModel = viewModel()
+    val management by manager.state.collectAsState()
+    LaunchedEffect(state.currentCid, state.offset, state.searchInput, state.searchAll, state.category, state.labelFilter, state.favoriteFilter) { manager.resetSelection() }
+    LaunchedEffect(state.files) { manager.reconcile(state.files) }
+    LaunchedEffect(management.changeVersion) { if (management.changeVersion > 0) viewModel.refresh() }
+    BackHandler(enabled = management.selectionMode || management.busy) { if (!management.busy) manager.selectionMode() }
+
     val listState = rememberLazyListState()
     val gridState = rememberLazyStaggeredGridState()
     val context = LocalContext.current
@@ -147,7 +157,7 @@ fun NetDiskScreen(
         onRefresh = viewModel::refresh,
     )
 
-    BackHandler(enabled = state.currentCid != "0") {
+    BackHandler(enabled = state.currentCid != "0" && !management.selectionMode && !management.busy) {
         viewModel.navigateUp()
     }
 
@@ -243,6 +253,8 @@ fun NetDiskScreen(
     }
 
     fun openFile(file: NetDiskFile) {
+        if (management.busy) return
+        if (management.selectionMode) { manager.toggle(file.id); return }
         if (file.isVideo && !file.pc.isNullOrBlank()) {
             val playlist = state.files.filter {
                 it.isVideo && !it.pc.isNullOrBlank()
@@ -314,6 +326,8 @@ fun NetDiskScreen(
                     onToggleViewMode = viewModel::toggleViewMode,
                 )
 
+                DriveManagementBar(state, viewModel, manager)
+
                 NetDiskToolbar(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -349,6 +363,10 @@ fun NetDiskScreen(
                                 items(state.files, key = { "${it.id}_${it.parentId}" }) { file ->
                                     NetDiskFileCard(
                                         file = file,
+                                        selected = file.id in management.selected,
+                                        selectionMode = management.selectionMode,
+                                        onSelect = { manager.toggle(file.id) },
+                                        onLongSelect = { manager.range(state.files, file.id) },
                                         onOpen = { openFile(file) },
                                         onOpenDetail = { openDetail(file) },
                                     )
@@ -389,12 +407,17 @@ fun NetDiskScreen(
                                 staggeredGridItems(state.files, key = { "${it.id}_${it.parentId}" }) { file ->
                                     NetDiskWaterfallFileCard(
                                         file = file,
+                                        selected = file.id in management.selected,
+                                        selectionMode = management.selectionMode,
+                                        onSelect = { manager.toggle(file.id) },
+                                        onLongSelect = { manager.range(state.files, file.id) },
                                         favoriteUpdating = file.id in state.starUpdatingIds,
                                         deleting = file.id in state.deletingIds,
                                         classifying = file.id in state.movingIds,
                                         onOpen = { openFile(file) },
-                                        onToggleFavorite = { viewModel.toggleFileStar(file.id) },
+                                        onToggleFavorite = { if (!management.busy && !management.selectionMode) viewModel.toggleFileStar(file.id) },
                                         onDelete = {
+                                            if (management.busy || management.selectionMode) return@NetDiskWaterfallFileCard
                                             if (quickManagementEnabled) {
                                                 viewModel.deleteFile(file.id)
                                             } else {
@@ -402,7 +425,7 @@ fun NetDiskScreen(
                                             }
                                         },
                                         onClassify = {
-                                            viewModel.moveFileToClassifiedFolder(file.id)
+                                            if (!management.busy && !management.selectionMode) viewModel.moveFileToClassifiedFolder(file.id)
                                         },
                                         onOpenDetail = { openDetail(file) },
                                     )
@@ -898,12 +921,16 @@ private fun PathText(
 @Composable
 private fun NetDiskFileCard(
     file: NetDiskFile,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onSelect: () -> Unit,
+    onLongSelect: () -> Unit,
     onOpen: () -> Unit,
     onOpenDetail: () -> Unit,
 ) {
     val colors = AppTheme.colors
     Card(
-        modifier = Modifier.clickable(onClick = onOpen),
+        modifier = Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongSelect),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colors.elevatedSurface),
     ) {
@@ -914,6 +941,7 @@ private fun NetDiskFileCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (selectionMode) Checkbox(checked = selected, onCheckedChange = { onSelect() })
             NetDiskFileLeadingVisual(file = file)
 
             Column(
@@ -921,7 +949,7 @@ private fun NetDiskFileCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = file.n.ifBlank { LABEL_UNNAMED },
+                    text = (if (file.isPinned) "置顶 · " else "") + file.n.ifBlank { LABEL_UNNAMED },
                     color = colors.textPrimary,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
@@ -989,6 +1017,10 @@ private fun NetDiskFileCard(
 @Composable
 private fun NetDiskWaterfallFileCard(
     file: NetDiskFile,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onSelect: () -> Unit,
+    onLongSelect: () -> Unit,
     favoriteUpdating: Boolean,
     deleting: Boolean,
     classifying: Boolean,
@@ -1000,13 +1032,14 @@ private fun NetDiskWaterfallFileCard(
 ) {
     val colors = AppTheme.colors
     Card(
-        modifier = Modifier.clickable(onClick = onOpen),
+        modifier = Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongSelect),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colors.elevatedSurface),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
         ) {
+            if (selectionMode) Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = selected, onCheckedChange = { onSelect() }); Text("选择", color = colors.textSecondary) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1052,7 +1085,7 @@ private fun NetDiskWaterfallFileCard(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
-                    text = file.n.ifBlank { LABEL_UNNAMED },
+                    text = (if (file.isPinned) "置顶 · " else "") + file.n.ifBlank { LABEL_UNNAMED },
                     color = colors.textPrimary,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
@@ -1322,6 +1355,7 @@ private fun NetDiskEmptyState(errorMessage: String?) {
 
 private fun NetDiskSortOption.icon(): ImageVector {
     return when (this) {
+        NetDiskSortOption.CreatedTime, NetDiskSortOption.OpenedTime -> Icons.Rounded.AccessTime
         NetDiskSortOption.UpdateTime -> Icons.Rounded.AccessTime
         NetDiskSortOption.FileName -> Icons.Rounded.SortByAlpha
         NetDiskSortOption.FileSize -> Icons.Rounded.Storage
@@ -1331,6 +1365,8 @@ private fun NetDiskSortOption.icon(): ImageVector {
 
 private fun NetDiskSortOption.toChineseLabel(): String {
     return when (this) {
+        NetDiskSortOption.CreatedTime -> "创建时间"
+        NetDiskSortOption.OpenedTime -> "上次打开"
         NetDiskSortOption.UpdateTime -> "更新时间"
         NetDiskSortOption.FileName -> "文件名"
         NetDiskSortOption.FileSize -> "文件大小"

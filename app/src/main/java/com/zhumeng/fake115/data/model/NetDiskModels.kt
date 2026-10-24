@@ -18,6 +18,7 @@ data class NetDiskFile(
     val isVideo: Boolean,
     val thumbnail: String?,
     val pc: String?,
+    val isPinned: Boolean = false,
 ) {
     val name: String
         get() = n
@@ -100,31 +101,30 @@ data class NetDiskQuery(
     val isShare: String = "",
     val fcMix: String = "",
     val isQ: Int = 0,
+    val search: String = "",
+    val searchAll: Boolean = false,
+    val label: String = "",
+    val foldersOnly: Boolean = false,
 ) {
     fun toMap(): Map<String, String> {
+        val term = search.trim().take(255)
         return buildMap {
-            put("aid", aid)
-            cid?.takeIf { it.isNotBlank() }?.let { put("cid", it) }
-            put("o", orderBy)
-            put("asc", asc.toString())
-            put("limit", limit.toString())
-            put("offset", offset.toString())
-            put("show_dir", showDir.toString())
-            put("code", code)
-            put("scid", scid)
-            put("snap", snap.toString())
-            put("natsort", natsort.toString())
-            put("record_open_time", recordOpenTime.toString())
-            put("count_folders", countFolders.toString())
-            put("type", type ?: "")
-            put("source", source)
-            put("format", format)
-            put("star", star)
-            put("is_share", isShare)
-            suffix?.takeIf { it.isNotBlank() }?.let { put("suffix", it) } ?: put("suffix", "")
-            put("custom_order", customOrder)
-            put("fc_mix", fcMix)
-            put("is_q", "")
+            put("aid", "1")
+            put("cid", com.zhumeng.fake115.data.DriveContracts.id(if (term.isNotEmpty() && searchAll) "0" else cid ?: "0", true))
+            put("o", if (orderBy == "duration") "user_utime" else orderBy)
+            put("asc", if (asc == 0) "0" else "1")
+            put("limit", limit.coerceIn(1, 1150).toString())
+            put("offset", offset.coerceIn(0, 10_000_000).toString())
+            put("type", type ?: "0")
+            put("show_dir", "1")
+            put("count_folders", "1")
+            put("format", "json")
+            put("fc_mix", "0")
+            put("natsort", "1")
+            if (term.isNotEmpty()) put("search_value", term)
+            if (label.isNotEmpty()) put("file_label", com.zhumeng.fake115.data.DriveContracts.id(label))
+            if (star == "1") put("star", "1")
+            if (foldersOnly) put("nf", "1")
         }
     }
 }
