@@ -110,6 +110,7 @@ import com.zhumeng.fake115.data.model.NetDiskFile
 import com.zhumeng.fake115.data.model.NetDiskPathNode
 import com.zhumeng.fake115.ui.common.DeleteConfirmDialog
 import com.zhumeng.fake115.ui.theme.AppTheme
+import com.zhumeng.fake115.ui.theme.Palette
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.time.Instant
@@ -683,8 +684,8 @@ private fun NetDiskPagerFloatingControls(
             )
             if (state.onlyVideos) {
                 val durationSortContentColor = when (state.durationSortOrder) {
-                    NetDiskDurationSortOrder.Asc -> Color(0xFF7EE0B5)
-                    NetDiskDurationSortOrder.Desc -> Color(0xFFFFC857)
+                    NetDiskDurationSortOrder.Asc -> Palette.jade
+                    NetDiskDurationSortOrder.Desc -> Palette.tungsten
                     null -> colors.textTertiary
                 }
                 val durationSortDescription = when (state.durationSortOrder) {
@@ -995,7 +996,7 @@ private fun NetDiskFileCard(
                 Icon(
                     imageVector = Icons.Rounded.Star,
                     contentDescription = "已收藏",
-                    tint = Color(0xFFFFC107),
+                    tint = Palette.tungsten,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -1405,17 +1406,18 @@ private fun NetDiskFile.typeIcon(): ImageVector {
 
 private fun NetDiskFile.typeTint(): Color {
     return when {
-        isDirectory -> Color(0xFF8CB4FF)
-        isVideo -> Color(0xFFFF7A7A)
+        // 对应 Web 端 files.vue 的 .k-folder / .k-video / .k-image / .k-audio / .k-file。
+        isDirectory -> Palette.tungsten
+        isVideo -> Palette.kindVideo
         suffix.equals("jpg", ignoreCase = true) ||
             suffix.equals("jpeg", ignoreCase = true) ||
             suffix.equals("png", ignoreCase = true) ||
             suffix.equals("gif", ignoreCase = true) ||
-            suffix.equals("webp", ignoreCase = true) -> Color(0xFFFFC857)
+            suffix.equals("webp", ignoreCase = true) -> Palette.jade
         suffix.equals("mp3", ignoreCase = true) ||
             suffix.equals("flac", ignoreCase = true) ||
-            suffix.equals("wav", ignoreCase = true) -> Color(0xFF7EE0B5)
-        else -> Color(0xFFB7C3D9)
+            suffix.equals("wav", ignoreCase = true) -> Palette.kindAudio
+        else -> Palette.muted
     }
 }
 

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,12 +62,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zhumeng.fake115.data.SiteSession
 import com.zhumeng.fake115.data.model.LibraryMovie
 import com.zhumeng.fake115.ui.actress.ActressScreen
 import com.zhumeng.fake115.ui.actress.ActressViewModel
 import com.zhumeng.fake115.ui.home.LibraryScreen
 import com.zhumeng.fake115.ui.home.LibraryDetailFilterType
 import com.zhumeng.fake115.ui.home.LibraryViewModel
+import com.zhumeng.fake115.ui.login.LoginScreen
 import com.zhumeng.fake115.ui.netdisk.NetDiskScreen
 import com.zhumeng.fake115.ui.netdisk.NetDiskViewModel
 import com.zhumeng.fake115.ui.settings.SettingsScreen
@@ -89,13 +92,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // 与 Web 端一致固定为暗色，系统栏图标始终用浅色。
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         targetNetDiskCid.value = intent.getStringExtra(EXTRA_NET_DISK_CID)
         targetLibraryFilter.value = intent.readLibraryFilterTarget()
         setContent {
             Fake115Theme {
+                val siteUser by remember { SiteSession.userFlow(applicationContext) }.collectAsState()
+                if (siteUser == null) {
+                    LoginScreen(viewModel = viewModel())
+                    return@Fake115Theme
+                }
                 MainScreen(
                     targetNetDiskCid = targetNetDiskCid.value,
                     targetLibraryFilter = targetLibraryFilter.value,
@@ -270,8 +282,8 @@ private fun MainScreen(
             }
         },
         bottomBar = {
-            val selectedTabColor = Color(0xFF4FB7FF)
-            val unselectedTabColor = Color(0xFF8C96A8)
+            val selectedTabColor = colors.accent
+            val unselectedTabColor = colors.textTertiary
             NavigationBar(
                 modifier = Modifier.height(80.dp),
                 containerColor = colors.topBar,
@@ -382,14 +394,26 @@ private fun RowScope.MainNavigationItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(22.dp),
-        )
+        // 选中态对应 Web 侧栏：淡琥珀底 + 琥珀色图标文字。
+        Box(
+            modifier = Modifier
+                .background(
+                    color = if (selected) AppTheme.colors.accentSoft else Color.Transparent,
+                    shape = RoundedCornerShape(999.dp),
+                )
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(22.dp),
+            )
+        }
         Text(
             text = label,
+            modifier = Modifier.padding(top = 2.dp),
             color = tint,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,

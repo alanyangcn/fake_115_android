@@ -1,6 +1,7 @@
 package com.zhumeng.fake115.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
@@ -27,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.zhumeng.fake115.data.ApiConfig
 import com.zhumeng.fake115.ui.theme.AppTheme
 
 private enum class SettingsPage {
@@ -99,6 +103,7 @@ private fun SettingsListPage(
 ) {
     val colors = AppTheme.colors
     val uiState by viewModel.uiState.collectAsState()
+    val siteUser by viewModel.siteUser.collectAsState()
 
     Column(
         modifier = Modifier
@@ -109,6 +114,16 @@ private fun SettingsListPage(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SettingsSectionLabel(text = "账号")
+        SettingsRow(
+            icon = Icons.Rounded.AccountCircle,
+            title = siteUser?.username ?: "网站账号",
+            subtitle = "已登录 ${ApiConfig.BASE_URL.removePrefix("https://")}",
+            trailing = {
+                TextButton(onClick = viewModel::logout) {
+                    Text("退出登录")
+                }
+            },
+        )
         SettingsRow(
             icon = Icons.Rounded.Cookie,
             title = "115 Cookie",
@@ -158,6 +173,7 @@ private fun CookieSettingsPage(
         Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.borderSubtle),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
@@ -192,6 +208,7 @@ private fun CookieSettingsPage(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Button(
+                        shape = MaterialTheme.shapes.small,
                         onClick = viewModel::fetchCookie,
                         enabled = !uiState.isFetching,
                         modifier = Modifier.weight(1f),
@@ -199,6 +216,7 @@ private fun CookieSettingsPage(
                         Text(if (uiState.isFetching) "获取中..." else "获取")
                     }
                     Button(
+                        shape = MaterialTheme.shapes.small,
                         onClick = viewModel::saveCookie,
                         enabled = !uiState.isFetching,
                         modifier = Modifier.weight(1f),
@@ -260,6 +278,7 @@ private fun SettingsRow(
             ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.borderSubtle),
     ) {
         Row(
             modifier = Modifier

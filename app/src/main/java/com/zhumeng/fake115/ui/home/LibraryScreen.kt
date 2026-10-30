@@ -79,6 +79,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.zhumeng.fake115.ui.common.TicketTag
 import com.zhumeng.fake115.data.AppSettings
 import com.zhumeng.fake115.data.model.FavoriteFilterMode
 import com.zhumeng.fake115.data.model.LibraryMovie
@@ -714,7 +715,6 @@ private fun MovieCard(
     deleteEnabled: Boolean,
 ) {
     val colors = AppTheme.colors
-    val fanhaoTextColor = Color(0xFFE0E7FF)
     val compact = viewMode == ViewMode.Compact
 
     Card(
@@ -746,31 +746,13 @@ private fun MovieCard(
                         Text(text = "暂无封面", color = colors.textTertiary)
                     }
                 }
-                if (compact) {
-                    Text(
+                if (movie.fanhao.isNotBlank()) {
+                    TicketTag(
                         text = movie.fanhao,
+                        compact = compact,
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .clip(RoundedCornerShape(0.dp, 8.dp, 0.dp, 0.dp))
-                            .background(colors.accent.copy(alpha = 0.75f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        color = fanhaoTextColor,
-                        fontSize = 10.sp,
-                        lineHeight = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                } else {
-                    Text(
-                        text = movie.fanhao,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.accent)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        color = fanhaoTextColor,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
+                            .align(if (compact) Alignment.BottomStart else Alignment.TopStart)
+                            .padding(if (compact) 6.dp else 10.dp),
                     )
                 }
 

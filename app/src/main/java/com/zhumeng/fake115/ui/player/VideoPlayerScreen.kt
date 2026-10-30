@@ -120,6 +120,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.zhumeng.fake115.data.AppSettings
 import com.zhumeng.fake115.ui.common.DeleteConfirmDialog
+import com.zhumeng.fake115.ui.theme.Palette
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -1418,7 +1419,7 @@ private fun PlayerTopOverlay(
                 onClick = onToggleFavorite,
                 modifier = Modifier.size(36.dp),
                 enabled = favoriteEnabled,
-                containerColor = if (isFavorite) Color(0xCCB83A53) else Color(0x66202020)
+                containerColor = if (isFavorite) Palette.ember.copy(alpha = 0.8f) else Color(0x66202020)
             ) {
                 Icon(
                     imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -1682,7 +1683,7 @@ private fun PlaylistDialog(
                                         Icons.Rounded.FavoriteBorder
                                     },
                                     contentDescription = if (item.isFavorite) "取消收藏" else "收藏",
-                                    tint = if (item.isFavorite) Color(0xFFFF6B8A) else Color.White,
+                                    tint = if (item.isFavorite) Palette.ember else Color.White,
                                 )
                             }
                         }
@@ -2123,8 +2124,8 @@ private fun readBatteryLevel(context: Context): Int {
 
 private fun batteryTint(level: Int): Color {
     return when {
-        level <= 15 -> Color(0xFFFF6B6B)
-        level <= 35 -> Color(0xFFFFC857)
+        level <= 15 -> Palette.ember
+        level <= 35 -> Palette.tungsten
         else -> Color.White
     }
 }

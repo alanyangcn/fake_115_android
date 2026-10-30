@@ -303,14 +303,14 @@ private fun ActressCard(
                 Box(
                     modifier = Modifier
                         .padding(top = 6.dp, end = 6.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.accent.copy(alpha = 0.72f))
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.surfaceOverlay)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = actress.videoCount.toString(),
-                        color = colors.textPrimary,
+                        color = colors.textSecondary,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                     )

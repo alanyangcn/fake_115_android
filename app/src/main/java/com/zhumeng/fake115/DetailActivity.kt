@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
 import com.zhumeng.fake115.data.LibraryRepository
@@ -14,7 +15,11 @@ import com.zhumeng.fake115.ui.theme.Fake115Theme
 class DetailActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // 与 Web 端一致固定为暗色，系统栏图标始终用浅色。
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         val videoId = intent.getIntExtra(EXTRA_VIDEO_ID, 0)

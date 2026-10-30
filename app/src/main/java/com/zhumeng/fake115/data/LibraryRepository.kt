@@ -17,7 +17,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -144,53 +143,7 @@ class LibraryRepository(
         uri: Uri,
         method: String = "GET",
         body: String? = null,
-    ): JSONObject {
-        val connection = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            setRequestProperty("Accept", "application/json")
-            if (body != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
-        }
-
-        return try {
-            Log.d(
-                TAG,
-                buildString {
-                    append("Request: ")
-                    append(method)
-                    append(' ')
-                    append(uri)
-                    if (body != null) {
-                        append(" body=")
-                        append(body.take(LOG_PREVIEW_LENGTH))
-                    }
-                }
-            )
-            if (body != null) {
-                OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(body)
-                }
-            }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val responseBody = stream?.use { input ->
-                BufferedReader(InputStreamReader(input)).readText()
-            }.orEmpty()
-            Log.d(TAG, "Response[$code]: ${responseBody.take(LOG_PREVIEW_LENGTH)}")
-
-            if (code !in 200..299) {
-                throw IllegalStateException(responseBody.ifBlank { "Request failed with HTTP $code." })
-            }
-
-            JSONObject(responseBody)
-        } finally {
-            connection.disconnect()
-        }
-    }
+    ): JSONObject = SiteApi.requestJson(context, uri.toString(), method, body)
 
     private fun parseVideos(rows: JSONArray?): List<LibraryMovie> {
         if (rows == null) return emptyList()

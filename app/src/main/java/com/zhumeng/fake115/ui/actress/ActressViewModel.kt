@@ -47,7 +47,7 @@ private data class SavedActressState(
 class ActressViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
-    private val repository = ActressRepository()
+    private val repository = ActressRepository(application)
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _uiState = MutableStateFlow(
         ActressUiState().applySavedState(readSavedState())

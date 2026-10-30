@@ -8,6 +8,7 @@ import android.text.Html
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -78,7 +79,11 @@ private const val DETAIL_LOAD_ERROR = "加载详情失败"
 class NetDiskDetailActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // 与 Web 端一致固定为暗色，系统栏图标始终用浅色。
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         val id = intent.getStringExtra(EXTRA_ID).orEmpty()
@@ -589,7 +594,7 @@ private fun RatingStars(
                 Icon(
                     imageVector = Icons.Rounded.Star,
                     contentDescription = null,
-                    tint = if (index < activeStars) Color(0xFFFFC857) else colors.textTertiary.copy(alpha = 0.28f),
+                    tint = if (index < activeStars) AppTheme.colors.accent else colors.textTertiary.copy(alpha = 0.28f),
                     modifier = Modifier.size(24.dp),
                 )
             }

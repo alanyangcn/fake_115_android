@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.zhumeng.fake115.data.ApiConfig
 import com.zhumeng.fake115.data.AppSettings
 import com.zhumeng.fake115.data.CookieStore
+import com.zhumeng.fake115.data.SiteApi
+import com.zhumeng.fake115.data.SiteSession
+import com.zhumeng.fake115.data.SiteUser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,11 +16,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 
 data class SettingsUiState(
     val cookieInput: String = "",
@@ -38,6 +36,13 @@ class SettingsViewModel(
         )
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+    val siteUser: StateFlow<SiteUser?> = SiteSession.userFlow(application)
+
+    fun logout() {
+        viewModelScope.launch(Dispatchers.IO) {
+            SiteApi.logout(getApplication())
+        }
+    }
 
     fun onCookieChanged(value: String) {
         _uiState.update {
@@ -99,41 +104,19 @@ class SettingsViewModel(
     }
 
     private suspend fun fetchCookieFromServer(): String = withContext(Dispatchers.IO) {
-        val endpoint = "${ApiConfig.BASE_URL}/api/auth115/cookie"
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            setRequestProperty("Accept", "application/json")
+        val json = SiteApi.requestJson(getApplication(), "${ApiConfig.BASE_URL}/api/auth115/cookie")
+        if (!json.optBoolean("success")) {
+            throw IllegalStateException(
+                json.optString("message").ifBlank { "获取 Cookie 失败。" }
+            )
+        }
+        if (!json.optBoolean("configured")) {
+            throw IllegalStateException("服务端还没有配置 Cookie。")
         }
 
-        try {
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.use { input ->
-                BufferedReader(InputStreamReader(input)).readText()
-            }.orEmpty()
-
-            if (code !in 200..299) {
-                throw IllegalStateException(body.ifBlank { "请求失败，HTTP $code。" })
-            }
-
-            val json = JSONObject(body)
-            if (!json.optBoolean("success")) {
-                throw IllegalStateException(
-                    json.optString("message").ifBlank { "获取 Cookie 失败。" }
-                )
-            }
-            if (!json.optBoolean("configured")) {
-                throw IllegalStateException("服务端还没有配置 Cookie。")
-            }
-
-            json.optString("cookie")
-                .trim()
-                .ifBlank { throw IllegalStateException("返回的 Cookie 为空。") }
-        } finally {
-            connection.disconnect()
-        }
+        json.optString("cookie")
+            .trim()
+            .ifBlank { throw IllegalStateException("返回的 Cookie 为空。") }
     }
 
     private fun SettingsUiState.copyFromSavedCookie(savedCookie: String): SettingsUiState {
