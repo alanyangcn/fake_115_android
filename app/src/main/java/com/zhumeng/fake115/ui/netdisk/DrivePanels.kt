@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -21,6 +22,7 @@ import com.zhumeng.fake115.data.DriveOperations
 import com.zhumeng.fake115.data.DrivePendingException
 import com.zhumeng.fake115.ui.theme.AppTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +51,32 @@ class DrivePanelViewModel(application: Application) : AndroidViewModel(applicati
     var labelName by mutableStateOf("")
     var labelColor by mutableStateOf("")
     private var generation = 0
+    private var loadJob: Job? = null
+    private var mutateJob: Job? = null
+
+    fun reset() {
+        loadJob?.cancel()
+        mutateJob?.cancel()
+        loadJob = null
+        mutateJob = null
+        generation++
+        panel = null
+        page = 1
+        pages = 1
+        total = 0
+        items = emptyList()
+        storage = null
+        selected = emptySet()
+        busy = false
+        loading = false
+        message = ""
+        changed = 0
+        links = ""
+        target = "0"
+        labelId = ""
+        labelName = ""
+        labelColor = ""
+    }
 
     fun open(value: String?, cid: String) {
         if (busy || value == panel) return
@@ -64,7 +92,7 @@ class DrivePanelViewModel(application: Application) : AndroidViewModel(applicati
     }
     fun toggle(id: String) { if (!busy) selected = if (id in selected) selected - id else selected + id }
     fun selectPage() { if (!busy) selected = if (items.all { it.optString("id") in selected }) emptySet() else items.map { it.optString("id") }.filter { it.isNotBlank() }.toSet() }
-    fun refresh() { viewModelScope.launch { load() } }
+    fun refresh() { loadJob = viewModelScope.launch { load() } }
     private suspend fun load() {
         val resource = panel ?: return
         val requestPage = page
@@ -84,7 +112,7 @@ class DrivePanelViewModel(application: Application) : AndroidViewModel(applicati
                 pages = if (resource == "offline") raw.optInt("page_count", 1).coerceAtLeast(1) else ((total + 29) / 30).coerceAtLeast(1)
                 if (resource == "storage") {
                     val capacity = raw.optJSONObject("1")
-                    require(capacity != null && capacity.optDouble("total", -1.0) >= 0 && capacity.optDouble("used", -1.0) >= 0)
+                    require(capacity != null && capacity.optDouble("total", -1.0) >= 0 && capacity.optDouble("used", -1.0) >= 0) { "无法读取容量信息。" }
                     storage = capacity
                 }
             } catch (e: CancellationException) { throw e
@@ -99,7 +127,7 @@ class DrivePanelViewModel(application: Application) : AndroidViewModel(applicati
     private fun mutate(work: suspend () -> Unit) {
         if (busy) return
         busy = true; message = ""
-        viewModelScope.launch {
+        mutateJob = viewModelScope.launch {
             try { work() } catch (e: CancellationException) { throw e } catch (e: Exception) { message = resultError(e) }
             finally { busy = false; load() }
         }
@@ -122,14 +150,19 @@ class DrivePanelViewModel(application: Application) : AndroidViewModel(applicati
                 var succeeded = 0; var failed = 0; var pending = 0
                 val details = mutableListOf<String>()
                 val names = items.associate { it.optString("id") to it.optString("file_name") }
-                for (id in ids) {
+                for ((index, id) in ids.withIndex()) {
                     try {
                         api.execute(action, if (action == "restore") mapOf("rid[0]" to id) else mapOf("rid[0]" to id, "password" to password, "confirmation" to "永久删除"))
                         selected = selected - id; succeeded++; changed++
                     } catch (e: CancellationException) { throw e
+                    } catch (e: DrivePendingException) {
+                        pending++
+                        details += "${names[id] ?: id}：${resultError(e)}"
+                        val remaining = ids.size - index - 1
+                        if (remaining > 0) details += "剩余 $remaining 项未执行"
+                        break
                     } catch (e: Exception) {
-                        val isPending = e is DrivePendingException
-                        if (isPending) pending++ else failed++
+                        failed++
                         details += "${names[id] ?: id}：${resultError(e)}"
                     }
                 }
@@ -169,8 +202,16 @@ fun DrivePanels(panel: String?, currentCid: String, onDismiss: () -> Unit, onLab
     var typed by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     val changedCallback by rememberUpdatedState(onChanged)
+    var lastHandledChangeVersion by rememberSaveable { mutableIntStateOf(vm.changed) }
     LaunchedEffect(panel) { vm.open(panel, currentCid); confirmation = null; password = ""; typed = "" }
-    LaunchedEffect(vm.changed) { if (vm.changed > 0) changedCallback() }
+    LaunchedEffect(vm.changed) {
+        if (vm.changed > lastHandledChangeVersion) {
+            lastHandledChangeVersion = vm.changed
+            changedCallback()
+        } else if (vm.changed < lastHandledChangeVersion) {
+            lastHandledChangeVersion = vm.changed
+        }
+    }
     LaunchedEffect(panel, lifecycle) {
         if (panel == "offline") lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) { delay(15_000); if (!vm.busy && !vm.loading) vm.refresh() }

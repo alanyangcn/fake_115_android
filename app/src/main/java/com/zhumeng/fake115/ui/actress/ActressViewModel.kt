@@ -5,17 +5,18 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zhumeng.fake115.data.ActressRepository
+import com.zhumeng.fake115.data.suspendRunCatching
 import com.zhumeng.fake115.data.model.Actress
 import com.zhumeng.fake115.data.model.ActressQuery
 import com.zhumeng.fake115.data.model.FavoriteFilterMode
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -53,13 +54,30 @@ class ActressViewModel(
         ActressUiState().applySavedState(readSavedState())
     )
     val uiState: StateFlow<ActressUiState> = _uiState.asStateFlow()
-    private val _toastMessages = MutableSharedFlow<String>()
-    val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
+    private val _toastMessages = Channel<String>(Channel.BUFFERED)
+    val toastMessages: Flow<String> = _toastMessages.receiveAsFlow()
+    private val _scrollToTopEvents = Channel<Unit>(Channel.CONFLATED)
+    val scrollToTopEvents: Flow<Unit> = _scrollToTopEvents.receiveAsFlow()
 
+    private var hasInitialized = false
+    private var requestGeneration = 0
+    private var loadJob: Job? = null
     private var searchJob: Job? = null
 
-    init {
+    fun ensureLoaded() {
+        if (hasInitialized) return
+        hasInitialized = true
         loadActresses(page = 1, isRefreshing = false, append = false)
+    }
+
+    fun reset() {
+        loadJob?.cancel()
+        searchJob?.cancel()
+        loadJob = null
+        searchJob = null
+        hasInitialized = false
+        requestGeneration += 1
+        _uiState.value = ActressUiState()
     }
 
     fun onSearchInputChanged(value: String) {
@@ -67,9 +85,16 @@ class ActressViewModel(
         persistCurrentControls()
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            delay(400)
+            delay(SEARCH_DEBOUNCE_MS)
+            searchJob = null
             loadActresses(page = 1, isRefreshing = false, append = false)
         }
+    }
+
+    fun submitSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        loadActresses(page = 1, isRefreshing = false, append = false)
     }
 
     fun refresh() {
@@ -115,7 +140,7 @@ class ActressViewModel(
         }
 
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 repository.updateFavorite(actressId = actressId, favorite = targetFavorite)
             }.onSuccess { favorite ->
                 _uiState.update { state ->
@@ -133,7 +158,7 @@ class ActressViewModel(
                         favoriteUpdatingIds = state.favoriteUpdatingIds - actressId,
                     )
                 }
-                _toastMessages.emit(
+                _toastMessages.trySend(
                     if (favorite) "已收藏演员" else "已取消收藏演员"
                 )
             }.onFailure { error ->
@@ -144,7 +169,7 @@ class ActressViewModel(
                         errorMessage = message,
                     )
                 }
-                _toastMessages.emit(message)
+                _toastMessages.trySend(message)
             }
         }
     }
@@ -161,7 +186,7 @@ class ActressViewModel(
         }
 
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 repository.updateVideosFavorite(actressId = actressId, favorite = targetFavorite)
             }.onSuccess { result ->
                 _uiState.update { state ->
@@ -182,7 +207,7 @@ class ActressViewModel(
                 } else {
                     ""
                 }
-                _toastMessages.emit("已${action} ${result.count} 部影片$deletedMissingText")
+                _toastMessages.trySend("已${action} ${result.count} 部影片$deletedMissingText")
             }.onFailure { error ->
                 val message = error.message ?: "批量收藏影片失败"
                 _uiState.update {
@@ -191,13 +216,20 @@ class ActressViewModel(
                         errorMessage = message,
                     )
                 }
-                _toastMessages.emit(message)
+                _toastMessages.trySend(message)
             }
         }
     }
 
     private fun loadActresses(page: Int, isRefreshing: Boolean, append: Boolean) {
-        viewModelScope.launch {
+        hasInitialized = true
+        if (!append) {
+            searchJob?.cancel()
+            searchJob = null
+            loadJob?.cancel()
+        }
+        val generation = ++requestGeneration
+        loadJob = viewModelScope.launch {
             val current = _uiState.value
             _uiState.update {
                 it.copy(
@@ -208,7 +240,7 @@ class ActressViewModel(
                 )
             }
 
-            runCatching {
+            suspendRunCatching {
                 repository.fetchActresses(
                     ActressQuery(
                         page = page,
@@ -219,18 +251,28 @@ class ActressViewModel(
                     )
                 )
             }.onSuccess { response ->
+                if (generation != requestGeneration) return@launch
                 _uiState.update {
+                    val mergedActresses = if (append) {
+                        (it.actresses + response.actresses).distinctBy { actress -> actress.id }
+                    } else {
+                        response.actresses
+                    }
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
                         isLoadingMore = false,
                         errorMessage = null,
-                        actresses = if (append) it.actresses + response.actresses else response.actresses,
+                        actresses = mergedActresses,
                         total = response.total,
                         page = response.page,
                     )
                 }
+                if (!append && !isRefreshing) {
+                    _scrollToTopEvents.trySend(Unit)
+                }
             }.onFailure { error ->
+                if (generation != requestGeneration) return@launch
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -275,6 +317,7 @@ class ActressViewModel(
         private const val KEY_SEARCH_INPUT = "search_input"
         private const val KEY_SORT_ORDER = "sort_order"
         private const val KEY_FAVORITE_FILTER = "favorite_filter"
+        private const val SEARCH_DEBOUNCE_MS = 350L
     }
 }
 

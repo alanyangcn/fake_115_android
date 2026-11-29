@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zhumeng.fake115.data.ActressRepository
 import com.zhumeng.fake115.data.LibraryRepository
+import com.zhumeng.fake115.data.suspendRunCatching
 import com.zhumeng.fake115.data.model.FavoriteFilterMode
 import com.zhumeng.fake115.data.model.GenreOption
 import com.zhumeng.fake115.data.model.LibraryMovie
@@ -12,14 +14,13 @@ import com.zhumeng.fake115.data.model.LibraryQuery
 import com.zhumeng.fake115.data.model.SortOption
 import com.zhumeng.fake115.data.model.ViewMode
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -83,23 +84,55 @@ class LibraryViewModel(
         LibraryUiState().applySavedState(readSavedState())
     )
     val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
-    private val _toastMessages = MutableSharedFlow<String>()
-    val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
+    private val _toastMessages = Channel<String>(Channel.BUFFERED)
+    val toastMessages: Flow<String> = _toastMessages.receiveAsFlow()
+    private val _scrollToTopEvents = Channel<Unit>(Channel.CONFLATED)
+    val scrollToTopEvents: Flow<Unit> = _scrollToTopEvents.receiveAsFlow()
 
+    private var hasInitialized = false
+    private var genresLoaded = false
+    private var requestGeneration = 0
+    private var loadJob: Job? = null
     private var searchJob: Job? = null
+    private var genresJob: Job? = null
 
     init {
         observeRepositoryEvents()
+    }
+
+    fun ensureLoaded() {
+        if (hasInitialized) return
+        hasInitialized = true
         loadInitial()
+    }
+
+    fun reset() {
+        loadJob?.cancel()
+        searchJob?.cancel()
+        genresJob?.cancel()
+        loadJob = null
+        searchJob = null
+        genresJob = null
+        hasInitialized = false
+        genresLoaded = false
+        requestGeneration += 1
+        _uiState.value = LibraryUiState()
     }
 
     fun onSearchInputChanged(value: String) {
         _uiState.update { it.copy(searchInput = value) }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            delay(450)
+            delay(SEARCH_DEBOUNCE_MS)
+            searchJob = null
             loadLibrary(page = 1, isRefreshing = false, append = false)
         }
+    }
+
+    fun submitSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        loadLibrary(page = 1, isRefreshing = false, append = false)
     }
 
     fun setSortOption(option: SortOption) {
@@ -251,24 +284,10 @@ class LibraryViewModel(
         }
 
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 repository.updateFavorite(movieId = movieId, favorite = targetFavorite)
             }.onSuccess { favorite ->
-                _uiState.update { state ->
-                    val shouldRemove =
-                        (state.favoriteFilter == FavoriteFilterMode.Favorite && !favorite) ||
-                            (state.favoriteFilter == FavoriteFilterMode.Unfavorite && favorite)
-
-                    state.copy(
-                        movies = state.movies
-                            .map { row ->
-                                if (row.id == movieId) row.copy(isFavorite = if (favorite) 1 else 0) else row
-                            }
-                            .let { rows -> if (shouldRemove) rows.filterNot { it.id == movieId } else rows },
-                        total = if (shouldRemove) (state.total - 1).coerceAtLeast(0) else state.total,
-                        favoriteUpdatingIds = state.favoriteUpdatingIds - movieId,
-                    )
-                }
+                applyFavoriteLocally(movieId = movieId, favorite = favorite, updatingCompleted = true)
             }.onFailure { error ->
                 _uiState.update {
                     it.copy(
@@ -289,11 +308,11 @@ class LibraryViewModel(
         }
 
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 repository.deleteMovie(movieId)
             }.onSuccess { message ->
                 removeMovieLocally(movieId, deletingCompleted = true)
-                _toastMessages.emit(message)
+                _toastMessages.trySend(message)
             }.onFailure { error ->
                 _uiState.update {
                     it.copy(
@@ -301,7 +320,7 @@ class LibraryViewModel(
                         errorMessage = error.message ?: "删除失败。",
                     )
                 }
-                _toastMessages.emit(error.message ?: "删除失败。")
+                _toastMessages.trySend(error.message ?: "删除失败。")
             }
         }
     }
@@ -311,6 +330,91 @@ class LibraryViewModel(
             LibraryRepository.deletedMovieEvents.collect { movieId ->
                 removeMovieLocally(movieId, deletingCompleted = true)
             }
+        }
+        viewModelScope.launch {
+            LibraryRepository.favoriteMovieEvents.collect { event ->
+                applyFavoriteLocally(
+                    movieId = event.movieId,
+                    favorite = event.favorite,
+                    updatingCompleted = false,
+                )
+            }
+        }
+        viewModelScope.launch {
+            ActressRepository.videosFavoriteEvents.collect { event ->
+                applyActressVideosFavoriteLocally(
+                    actressId = event.actressId,
+                    favorite = event.favorite,
+                )
+            }
+        }
+    }
+
+    private fun applyActressVideosFavoriteLocally(
+        actressId: Int,
+        favorite: Boolean,
+    ) {
+        val targetFlag = if (favorite) 1 else 0
+        _uiState.update { state ->
+            var removedCount = 0
+            var changed = false
+            val shouldRemoveMismatch =
+                (state.favoriteFilter == FavoriteFilterMode.Favorite && !favorite) ||
+                    (state.favoriteFilter == FavoriteFilterMode.Unfavorite && favorite)
+            val updatedMovies = buildList(state.movies.size) {
+                for (movie in state.movies) {
+                    if (!movieHasActressId(movie.actressIds, actressId)) {
+                        add(movie)
+                        continue
+                    }
+                    if (shouldRemoveMismatch) {
+                        removedCount += 1
+                        changed = true
+                    } else if (movie.isFavorite != targetFlag) {
+                        add(movie.copy(isFavorite = targetFlag))
+                        changed = true
+                    } else {
+                        add(movie)
+                    }
+                }
+            }
+            if (!changed) return@update state
+            state.copy(
+                movies = updatedMovies,
+                total = (state.total - removedCount).coerceAtLeast(0),
+            )
+        }
+    }
+
+    private fun applyFavoriteLocally(
+        movieId: Int,
+        favorite: Boolean,
+        updatingCompleted: Boolean,
+    ) {
+        _uiState.update { state ->
+            val existing = state.movies.firstOrNull { it.id == movieId }
+            val targetFlag = if (favorite) 1 else 0
+            val shouldRemove = existing != null && (
+                (state.favoriteFilter == FavoriteFilterMode.Favorite && !favorite) ||
+                    (state.favoriteFilter == FavoriteFilterMode.Unfavorite && favorite)
+            )
+            val updatedMovies = when {
+                existing == null -> state.movies
+                shouldRemove -> state.movies.filterNot { it.id == movieId }
+                existing.isFavorite == targetFlag -> state.movies
+                else -> state.movies.map { row ->
+                    if (row.id == movieId) row.copy(isFavorite = targetFlag) else row
+                }
+            }
+            state.copy(
+                movies = updatedMovies,
+                total = if (shouldRemove) (state.total - 1).coerceAtLeast(0) else state.total,
+                favoriteUpdatingIds = if (updatingCompleted) {
+                    state.favoriteUpdatingIds - movieId
+                } else {
+                    state.favoriteUpdatingIds
+                },
+            )
         }
     }
 
@@ -326,18 +430,35 @@ class LibraryViewModel(
     }
 
     private fun loadInitial() {
-        viewModelScope.launch {
-            runCatching { repository.fetchGenres() }
+        loadGenresIfNeeded()
+        loadLibrary(page = 1, isRefreshing = false, append = false)
+    }
+
+    private fun loadGenresIfNeeded() {
+        if (genresLoaded) return
+        genresLoaded = true
+        genresJob?.cancel()
+        genresJob = viewModelScope.launch {
+            suspendRunCatching { repository.fetchGenres() }
                 .onSuccess { rows ->
                     _uiState.update { it.copy(genres = rows) }
                 }
-
-            loadLibrary(page = 1, isRefreshing = false, append = false)
+                .onFailure {
+                    genresLoaded = false
+                }
         }
     }
 
     private fun loadLibrary(page: Int, isRefreshing: Boolean, append: Boolean) {
-        viewModelScope.launch {
+        hasInitialized = true
+        loadGenresIfNeeded()
+        if (!append) {
+            searchJob?.cancel()
+            searchJob = null
+            loadJob?.cancel()
+        }
+        val generation = ++requestGeneration
+        loadJob = viewModelScope.launch {
             val current = _uiState.value
             _uiState.update {
                 it.copy(
@@ -348,7 +469,7 @@ class LibraryViewModel(
                 )
             }
 
-            runCatching {
+            suspendRunCatching {
                 repository.fetchLibrary(
                     LibraryQuery(
                         page = page,
@@ -368,24 +489,34 @@ class LibraryViewModel(
                     )
                 )
             }.onSuccess { response ->
+                if (generation != requestGeneration) return@launch
                 _uiState.update {
+                    val mergedMovies = if (append) {
+                        (it.movies + response.videos).distinctBy { movie -> movie.id }
+                    } else {
+                        response.videos
+                    }
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
                         isLoadingMore = false,
                         errorMessage = null,
-                        movies = if (append) it.movies + response.videos else response.videos,
+                        movies = mergedMovies,
                         total = response.total,
                         page = response.page,
                     )
                 }
+                if (!append && !isRefreshing) {
+                    _scrollToTopEvents.trySend(Unit)
+                }
             }.onFailure { error ->
+                if (generation != requestGeneration) return@launch
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
                         isLoadingMore = false,
-                        errorMessage = error.message ?: "Failed to load library.",
+                        errorMessage = error.message?.takeIf { it.isNotBlank() } ?: "加载影片库失败，请稍后重试。",
                     )
                 }
             }
@@ -444,6 +575,7 @@ class LibraryViewModel(
         private const val KEY_SELECTED_ACTRESS = "selected_actress"
         private const val DEFAULT_PAGE_SIZE = 30
         private val PAGE_SIZE_OPTIONS = listOf(30, 60, 120)
+        private const val SEARCH_DEBOUNCE_MS = 350L
     }
 }
 
@@ -466,6 +598,12 @@ private fun nextPageSize(current: Int): Int {
     val options = listOf(30, 60, 120)
     val index = options.indexOf(current)
     return if (index == -1 || index == options.lastIndex) options.first() else options[index + 1]
+}
+
+internal fun movieHasActressId(actressIds: String?, actressId: Int): Boolean {
+    if (actressIds.isNullOrBlank() || actressId <= 0) return false
+    val target = actressId.toString()
+    return actressIds.split(',').any { it.trim() == target }
 }
 
 private fun FavoriteFilterMode.toQueryValue(): String? {

@@ -25,14 +25,30 @@ object SiteSession {
         return user.asStateFlow()
     }
 
+    @Synchronized
     fun token(context: Context): String {
-        return prefs(context).getString(KEY_TOKEN, "").orEmpty()
+        val prefs = prefs(context)
+        val raw = prefs.getString(KEY_TOKEN, "").orEmpty()
+        if (raw.isEmpty()) return ""
+        val result = SecurePrefsCrypto.decrypt(raw)
+        if (result.corrupted) {
+            prefs.edit().remove(KEY_TOKEN).apply()
+            return ""
+        }
+        val decrypted = result.plainText
+        if (result.needsMigration && decrypted.isNotEmpty()) {
+            runCatching {
+                prefs.edit().putString(KEY_TOKEN, SecurePrefsCrypto.encrypt(decrypted)).apply()
+            }
+        }
+        return decrypted
     }
 
     @Synchronized
     fun save(context: Context, token: String, siteUser: SiteUser) {
+        val storedToken = if (token.isEmpty()) "" else SecurePrefsCrypto.encrypt(token)
         prefs(context).edit()
-            .putString(KEY_TOKEN, token)
+            .putString(KEY_TOKEN, storedToken)
             .putString(KEY_USERNAME, siteUser.username)
             .putString(KEY_ROLE, siteUser.role)
             .apply()

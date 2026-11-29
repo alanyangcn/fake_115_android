@@ -113,6 +113,8 @@ data class NetDiskQuery(
             put("cid", com.zhumeng.fake115.data.DriveContracts.id(if (term.isNotEmpty() && searchAll) "0" else cid ?: "0", true))
             put("o", if (orderBy == "duration") "user_utime" else orderBy)
             put("asc", if (asc == 0) "0" else "1")
+            // 不带 custom_order 时 115 会沿用文件夹自己记住的排序，忽略 o / asc。
+            put("custom_order", customOrder)
             put("limit", limit.coerceIn(1, 1150).toString())
             put("offset", offset.coerceIn(0, 10_000_000).toString())
             put("type", type ?: "0")

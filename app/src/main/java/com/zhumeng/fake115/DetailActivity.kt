@@ -7,8 +7,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import com.zhumeng.fake115.data.LibraryRepository
+import com.zhumeng.fake115.data.SiteSession
 import com.zhumeng.fake115.ui.detail.VideoDetailScreen
 import com.zhumeng.fake115.ui.theme.Fake115Theme
 
@@ -27,6 +32,15 @@ class DetailActivity : ComponentActivity() {
 
         setContent {
             Fake115Theme {
+                val siteUser by remember { SiteSession.userFlow(applicationContext) }.collectAsState()
+                LaunchedEffect(siteUser) {
+                    if (siteUser == null) {
+                        finish()
+                    }
+                }
+                if (siteUser == null) {
+                    return@Fake115Theme
+                }
                 VideoDetailScreen(
                     videoId = videoId,
                     repository = repository,

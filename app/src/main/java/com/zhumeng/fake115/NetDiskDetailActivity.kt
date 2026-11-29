@@ -2,7 +2,6 @@ package com.zhumeng.fake115
 
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.text.Html
 import android.widget.TextView
@@ -45,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,16 +61,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.toColorInt
 import androidx.core.view.WindowCompat
+import com.zhumeng.fake115.data.DriveContracts
 import com.zhumeng.fake115.data.NetDiskRepository
+import com.zhumeng.fake115.data.SiteSession
+import com.zhumeng.fake115.data.suspendRunCatching
 import com.zhumeng.fake115.data.model.NetDiskDetailPathNode
 import com.zhumeng.fake115.data.model.NetDiskFileDetail
 import com.zhumeng.fake115.data.model.NetDiskFileLabel
 import com.zhumeng.fake115.ui.theme.AppTheme
 import com.zhumeng.fake115.ui.theme.Fake115Theme
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val DETAIL_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
 private const val DETAIL_TITLE_FALLBACK = "详情"
 private const val DETAIL_BACK = "返回"
@@ -92,6 +99,15 @@ class NetDiskDetailActivity : ComponentActivity() {
 
         setContent {
             Fake115Theme {
+                val siteUser by remember { SiteSession.userFlow(applicationContext) }.collectAsState()
+                LaunchedEffect(siteUser) {
+                    if (siteUser == null) {
+                        finish()
+                    }
+                }
+                if (siteUser == null) {
+                    return@Fake115Theme
+                }
                 NetDiskDetailScreen(
                     id = id,
                     title = title,
@@ -147,7 +163,13 @@ private fun NetDiskDetailScreen(
 
     LaunchedEffect(id, isDirectory, isLoading) {
         if (!isLoading) return@LaunchedEffect
-        runCatching { repository.fetchFileDetail(id = id, isDirectory = isDirectory) }
+        val validId = runCatching { DriveContracts.id(id) }.getOrNull()
+        if (validId == null) {
+            errorMessage = "无效的文件 ID"
+            isLoading = false
+            return@LaunchedEffect
+        }
+        suspendRunCatching { repository.fetchFileDetail(id = validId, isDirectory = isDirectory) }
             .onSuccess {
                 detail = it
                 isLoading = false
@@ -554,6 +576,10 @@ private fun HtmlRemark(
         return
     }
 
+    val parsedHtml = remember(html) {
+        Html.fromHtml(html, Html.FROM_HTML_MODE_COMPACT)
+    }
+
     AndroidView(
         modifier = Modifier.fillMaxWidth(),
         factory = { context ->
@@ -565,12 +591,7 @@ private fun HtmlRemark(
         },
         update = { textView ->
             textView.setTextColor(colors.textSecondary.toArgb())
-            textView.text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                Html.fromHtml(html, Html.FROM_HTML_MODE_COMPACT)
-            } else {
-                @Suppress("DEPRECATION")
-                Html.fromHtml(html)
-            }
+            textView.text = parsedHtml
         },
     )
 }
@@ -670,7 +691,7 @@ private fun formatDetailTime(timestamp: Long?): String {
     val seconds = timestamp ?: return "-"
     val millis = seconds * 1000L
     return runCatching {
-        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(millis))
+        Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(DETAIL_TIME_FORMATTER)
     }.getOrDefault(seconds.toString())
 }
 
@@ -690,6 +711,6 @@ private fun parseHexColor(value: String): Color? {
     val normalized = value.trim()
     if (!normalized.startsWith("#")) return null
     return runCatching {
-        Color(android.graphics.Color.parseColor(normalized))
+        Color(normalized.toColorInt())
     }.getOrNull()
 }

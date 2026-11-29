@@ -32,12 +32,12 @@ class NetDiskRepository(
         check(json.optJSONArray("data") != null) { "115 文件列表格式异常" }
 
         NetDiskResponse(
-            files = parseFiles(json.optJSONArray("data")),
+            files = parseNetDiskFiles(json.optJSONArray("data")),
             count = json.optInt("count"),
             offset = json.optInt("offset", query.offset),
             limit = json.optInt("limit", query.limit),
             cid = json.opt("cid")?.toString().orEmpty(),
-            path = parsePath(json.optJSONArray("path")),
+            path = parseNetDiskPath(json.optJSONArray("path")),
         )
     }
 
@@ -47,7 +47,7 @@ class NetDiskRepository(
     ): NetDiskFileDetail = withContext(Dispatchers.IO) {
         val json = operations.request("details", mapOf("cid" to DriveContracts.id(id)))
 
-        parseFileDetail(json, id, isDirectory)
+        parseNetDiskFileDetail(json, id, isDirectory)
     }
 
     suspend fun updateStar(
@@ -70,138 +70,6 @@ class NetDiskRepository(
         return "移动成功"
     }
 
-    private fun parseFiles(rows: JSONArray?): List<NetDiskFile> {
-        if (rows == null) return emptyList()
-
-        return buildList {
-            for (index in 0 until rows.length()) {
-                val row = rows.optJSONObject(index) ?: continue
-                val isDirectory = row.optMeaningfulString("fid") == null || row.optString("fid") == "0"
-                val itemId = if (isDirectory) {
-                    row.opt("cid")?.toString().orEmpty()
-                } else {
-                    row.opt("fid")?.toString().orEmpty()
-                }
-                val parentId = if (isDirectory) {
-                    row.opt("pid")?.toString().orEmpty()
-                } else {
-                    row.opt("cid")?.toString().orEmpty()
-                }
-                val suffix = row.optMeaningfulString("ico") ?: row.optMeaningfulString("class")
-                val updateTime = row.optEpoch("te") ?: row.optEpoch("t")
-                val uploadTime = row.optEpoch("tp") ?: row.optEpoch("tu")
-
-                add(
-                    NetDiskFile(
-                        id = DriveContracts.id(itemId),
-                        parentId = parentId,
-                        isDirectory = isDirectory,
-                        n = row.optMeaningfulString("n") ?: DEFAULT_FOLDER_NAME,
-                        ns = row.optMeaningfulString("ns"),
-                        remark = row.optMeaningfulString("fdesc"),
-                        size = row.optLong("s"),
-                        updateTime = updateTime,
-                        uploadTime = uploadTime,
-                        durationSeconds = row.optLong("play_long").takeIf { it > 0L },
-                        fileType = row.optMeaningfulString("class") ?: suffix,
-                        suffix = suffix,
-                        isStarred = row.optLong("star_time") > 0L || row.optInt("m") == 1,
-                        isEncrypted = row.optInt("p") == 1,
-                        isVideo = row.optInt("iv") == 1 || row.optLong("play_long") > 0L,
-                        thumbnail = row.optMeaningfulString("u"),
-                        pc = row.optMeaningfulString("pc"),
-                        isPinned = row.optString("is_top") in setOf("1", "true"),
-                    )
-                )
-            }
-        }
-    }
-
-    private fun parsePath(rows: JSONArray?): List<NetDiskPathNode> {
-        if (rows == null) return emptyList()
-
-        return buildList {
-            for (index in 0 until rows.length()) {
-                val row = rows.optJSONObject(index) ?: continue
-                add(
-                    NetDiskPathNode(
-                        cid = row.opt("cid")?.toString().orEmpty(),
-                        pid = row.opt("pid")?.toString(),
-                        name = row.optString("name").ifBlank { DEFAULT_FOLDER_NAME },
-                    )
-                )
-            }
-        }
-    }
-
-    private fun parseFileDetail(
-        json: JSONObject,
-        id: String,
-        isDirectory: Boolean,
-    ): NetDiskFileDetail {
-        return NetDiskFileDetail(
-            id = id,
-            isDirectory = isDirectory,
-            fileName = json.optMeaningfulString("file_name") ?: DEFAULT_FOLDER_NAME,
-            pickCode = json.optMeaningfulString("pick_code").orEmpty(),
-            sha1 = json.optMeaningfulString("sha1").orEmpty(),
-            size = json.opt("size")?.toString().orEmpty(),
-            count = json.opt("count")?.toString().orEmpty(),
-            folderCount = json.opt("folder_count")?.toString().orEmpty(),
-            playLongSeconds = json.optLong("play_long"),
-            showPlayLongSeconds = json.optLong("show_play_long"),
-            createTime = json.optEpoch("ctime"),
-            updateTime = json.optEpoch("utime"),
-            uploadTime = json.optEpoch("ptime"),
-            openTime = json.optEpoch("open_time"),
-            isShare = json.opt("is_share")?.toString() == "1",
-            isPrivate = json.optInt("is_private") == 1,
-            isMarked = json.opt("is_mark")?.toString() == "1",
-            score = json.opt("score")?.toString().orEmpty(),
-            desc = json.optMeaningfulString("desc").orEmpty(),
-            fileCategory = json.opt("file_category")?.toString().orEmpty(),
-            labels = parseFileLabels(json.optJSONArray("fl")),
-            paths = parseDetailPath(json.optJSONArray("paths")),
-        )
-    }
-
-    private fun parseFileLabels(rows: JSONArray?): List<NetDiskFileLabel> {
-        if (rows == null) return emptyList()
-
-        return buildList {
-            for (index in 0 until rows.length()) {
-                val row = rows.optJSONObject(index) ?: continue
-                val name = row.optMeaningfulString("name") ?: continue
-                add(
-                    NetDiskFileLabel(
-                        id = row.opt("id")?.toString().orEmpty(),
-                        name = name,
-                        sort = row.opt("sort")?.toString().orEmpty(),
-                        color = row.optMeaningfulString("color").orEmpty(),
-                        updateTime = row.optEpoch("update_time"),
-                        createTime = row.optEpoch("create_time"),
-                    )
-                )
-            }
-        }
-    }
-
-    private fun parseDetailPath(rows: JSONArray?): List<NetDiskDetailPathNode> {
-        if (rows == null) return emptyList()
-
-        return buildList {
-            for (index in 0 until rows.length()) {
-                val row = rows.optJSONObject(index) ?: continue
-                add(
-                    NetDiskDetailPathNode(
-                        fileId = row.opt("file_id")?.toString().orEmpty(),
-                        fileName = row.optString("file_name").ifBlank { DEFAULT_FOLDER_NAME },
-                    )
-                )
-            }
-        }
-    }
-
     companion object {
         const val CLASSIFIED_TARGET_CID = "3453630900415081379"
 
@@ -213,6 +81,140 @@ class NetDiskRepository(
 
         fun notifyFileDeleted(fileId: String) {
             deletedFileEventsInternal.tryEmit(fileId)
+        }
+    }
+}
+
+internal fun parseNetDiskFiles(rows: JSONArray?): List<NetDiskFile> {
+    if (rows == null) return emptyList()
+
+    return buildList {
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val isDirectory = row.optMeaningfulString("fid") == null || row.optString("fid") == "0"
+            val itemId = if (isDirectory) {
+                row.opt("cid")?.toString().orEmpty()
+            } else {
+                row.opt("fid")?.toString().orEmpty()
+            }
+            val parentId = if (isDirectory) {
+                row.opt("pid")?.toString().orEmpty()
+            } else {
+                row.opt("cid")?.toString().orEmpty()
+            }
+            val suffix = row.optMeaningfulString("ico") ?: row.optMeaningfulString("class")
+            val updateTime = row.optEpoch("te") ?: row.optEpoch("t")
+            val uploadTime = row.optEpoch("tp") ?: row.optEpoch("tu")
+
+            val validatedId = runCatching { DriveContracts.id(itemId) }.getOrNull() ?: continue
+
+            add(
+                NetDiskFile(
+                    id = validatedId,
+                    parentId = parentId,
+                    isDirectory = isDirectory,
+                    n = row.optMeaningfulString("n") ?: DEFAULT_FOLDER_NAME,
+                    ns = row.optMeaningfulString("ns"),
+                    remark = row.optMeaningfulString("fdesc"),
+                    size = row.optLong("s"),
+                    updateTime = updateTime,
+                    uploadTime = uploadTime,
+                    durationSeconds = row.optLong("play_long").takeIf { it > 0L },
+                    fileType = row.optMeaningfulString("class") ?: suffix,
+                    suffix = suffix,
+                    isStarred = row.optLong("star_time") > 0L || row.optInt("m") == 1,
+                    isEncrypted = row.optInt("p") == 1,
+                    isVideo = row.optInt("iv") == 1 || row.optLong("play_long") > 0L,
+                    thumbnail = row.optMeaningfulString("u"),
+                    pc = row.optMeaningfulString("pc"),
+                    isPinned = row.optString("is_top") in setOf("1", "true"),
+                )
+            )
+        }
+    }
+}
+
+internal fun parseNetDiskPath(rows: JSONArray?): List<NetDiskPathNode> {
+    if (rows == null) return emptyList()
+
+    return buildList {
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            add(
+                NetDiskPathNode(
+                    cid = row.opt("cid")?.toString().orEmpty(),
+                    pid = row.opt("pid")?.toString(),
+                    name = row.optString("name").ifBlank { DEFAULT_FOLDER_NAME },
+                )
+            )
+        }
+    }
+}
+
+internal fun parseNetDiskFileDetail(
+    json: JSONObject,
+    id: String,
+    isDirectory: Boolean,
+): NetDiskFileDetail {
+    return NetDiskFileDetail(
+        id = id,
+        isDirectory = isDirectory,
+        fileName = json.optMeaningfulString("file_name") ?: DEFAULT_FOLDER_NAME,
+        pickCode = json.optMeaningfulString("pick_code").orEmpty(),
+        sha1 = json.optMeaningfulString("sha1").orEmpty(),
+        size = json.opt("size")?.toString().orEmpty(),
+        count = json.opt("count")?.toString().orEmpty(),
+        folderCount = json.opt("folder_count")?.toString().orEmpty(),
+        playLongSeconds = json.optLong("play_long"),
+        showPlayLongSeconds = json.optLong("show_play_long"),
+        createTime = json.optEpoch("ctime"),
+        updateTime = json.optEpoch("utime"),
+        uploadTime = json.optEpoch("ptime"),
+        openTime = json.optEpoch("open_time"),
+        isShare = json.opt("is_share")?.toString() == "1",
+        isPrivate = json.optInt("is_private") == 1,
+        isMarked = json.opt("is_mark")?.toString() == "1",
+        score = json.opt("score")?.toString().orEmpty(),
+        desc = json.optMeaningfulString("desc").orEmpty(),
+        fileCategory = json.opt("file_category")?.toString().orEmpty(),
+        labels = parseNetDiskFileLabels(json.optJSONArray("fl")),
+        paths = parseNetDiskDetailPath(json.optJSONArray("paths")),
+    )
+}
+
+private fun parseNetDiskFileLabels(rows: JSONArray?): List<NetDiskFileLabel> {
+    if (rows == null) return emptyList()
+
+    return buildList {
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val name = row.optMeaningfulString("name") ?: continue
+            add(
+                NetDiskFileLabel(
+                    id = row.opt("id")?.toString().orEmpty(),
+                    name = name,
+                    sort = row.opt("sort")?.toString().orEmpty(),
+                    color = row.optMeaningfulString("color").orEmpty(),
+                    updateTime = row.optEpoch("update_time"),
+                    createTime = row.optEpoch("create_time"),
+                )
+            )
+        }
+    }
+}
+
+private fun parseNetDiskDetailPath(rows: JSONArray?): List<NetDiskDetailPathNode> {
+    if (rows == null) return emptyList()
+
+    return buildList {
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            add(
+                NetDiskDetailPathNode(
+                    fileId = row.opt("file_id")?.toString().orEmpty(),
+                    fileName = row.optString("file_name").ifBlank { DEFAULT_FOLDER_NAME },
+                )
+            )
         }
     }
 }

@@ -1,5 +1,8 @@
 package com.zhumeng.fake115.ui.detail
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -47,8 +50,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,13 +67,17 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.zhumeng.fake115.data.LibraryRepository
+import com.zhumeng.fake115.data.suspendRunCatching
 import com.zhumeng.fake115.data.model.VideoDetail
 import com.zhumeng.fake115.ui.common.DeleteConfirmDialog
 import com.zhumeng.fake115.ui.player.EmbeddedVideoPlayer
 import com.zhumeng.fake115.ui.player.rememberManagedExoPlayer
 import com.zhumeng.fake115.ui.theme.AppTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.DecimalFormat
 
@@ -81,24 +90,78 @@ fun VideoDetailScreen(
 ) {
     val colors = AppTheme.colors
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val scope = rememberCoroutineScope()
-    var detail by remember { mutableStateOf<VideoDetail?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var playRequested by rememberSaveable { mutableStateOf(false) }
-    var resolvedUrl by rememberSaveable { mutableStateOf("") }
-    var isResolving by rememberSaveable { mutableStateOf(false) }
-    var isFavoriteUpdating by remember { mutableStateOf(false) }
-    var isDeleting by remember { mutableStateOf(false) }
-    var showDeleteDialog by remember { mutableStateOf(false) }
-    var titleExpanded by rememberSaveable { mutableStateOf(false) }
+    var detail by remember(videoId) { mutableStateOf<VideoDetail?>(null) }
+    var isLoading by remember(videoId) { mutableStateOf(true) }
+    var errorMessage by remember(videoId) { mutableStateOf<String?>(null) }
+    var reloadNonce by remember(videoId) { mutableIntStateOf(0) }
+    var playRequested by rememberSaveable(videoId) { mutableStateOf(false) }
+    var resolvedUrl by rememberSaveable(videoId) { mutableStateOf("") }
+    var isResolving by remember(videoId) { mutableStateOf(false) }
+    var resolveErrorMessage by remember(videoId) { mutableStateOf<String?>(null) }
+    var resolveJob by remember(videoId) { mutableStateOf<Job?>(null) }
+    var isFavoriteUpdating by remember(videoId) { mutableStateOf(false) }
+    var isDeleting by remember(videoId) { mutableStateOf(false) }
+    var showDeleteDialog by remember(videoId) { mutableStateOf(false) }
+    var titleExpanded by rememberSaveable(videoId) { mutableStateOf(false) }
+    val requestHeaders = remember(repository, resolvedUrl) { repository.build115RequestHeaders() }
     val exoPlayer = rememberManagedExoPlayer(
         url = resolvedUrl,
-        requestHeaders = repository.build115RequestHeaders(),
+        requestHeaders = requestHeaders,
     )
+    val isFullScreenPlayer = isLandscape && playRequested
 
-    LaunchedEffect(videoId) {
+    fun resolvePlayableUrl(pc: String, force: Boolean = false) {
+        if (pc.isBlank()) {
+            Toast.makeText(context, "缺少播放地址", Toast.LENGTH_SHORT).show()
+            return
+        }
+        playRequested = true
+        if (!force && (resolvedUrl.isNotBlank() || isResolving)) return
+
+        resolveJob?.cancel()
+        if (force) {
+            resolvedUrl = ""
+        }
+        isResolving = true
+        resolveErrorMessage = null
+        resolveJob = scope.launch {
+            try {
+                suspendRunCatching { repository.resolve115PlayableUrl(pc) }
+                    .onSuccess { url ->
+                        resolvedUrl = url
+                        resolveErrorMessage = null
+                    }
+                    .onFailure { error ->
+                        val message = error.message?.takeIf { it.isNotBlank() } ?: "播放地址解析失败"
+                        resolveErrorMessage = message
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    }
+            } finally {
+                isResolving = false
+            }
+        }
+    }
+
+    DisposableEffect(activity, isFullScreenPlayer) {
+        val window = activity?.window
+        if (window != null && isFullScreenPlayer) {
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (window != null && isFullScreenPlayer) {
+                WindowInsetsControllerCompat(window, window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    LaunchedEffect(videoId, reloadNonce) {
         if (videoId <= 0) {
             isLoading = false
             errorMessage = "影片不存在。"
@@ -107,13 +170,13 @@ fun VideoDetailScreen(
 
         isLoading = true
         errorMessage = null
-        runCatching { repository.fetchVideoDetail(videoId) }
+        suspendRunCatching { repository.fetchVideoDetail(videoId) }
             .onSuccess {
                 detail = it
                 isLoading = false
             }
             .onFailure { error ->
-                errorMessage = error.message ?: "加载详情失败。"
+                errorMessage = error.message?.takeIf { it.isNotBlank() } ?: "加载详情失败。"
                 isLoading = false
             }
     }
@@ -122,7 +185,7 @@ fun VideoDetailScreen(
         modifier = Modifier.fillMaxSize(),
         color = colors.appBackground,
     ) {
-        if (isLandscape && playRequested) {
+        if (isFullScreenPlayer) {
             when {
                 isResolving -> {
                     Box(
@@ -140,6 +203,12 @@ fun VideoDetailScreen(
                             modifier = Modifier.fillMaxSize(),
                             isFullScreen = true,
                             onToggleFullScreen = {},
+                            onPlaybackError = { message ->
+                                resolveErrorMessage = message
+                                resolvedUrl = ""
+                            },
+                            progressKey = detail?.id?.takeIf { id -> id > 0 }?.toString()
+                                ?: videoId.takeIf { id -> id > 0 }?.toString().orEmpty(),
                             showFullScreenButton = false,
                             forceFullScreen = true,
                         )
@@ -147,12 +216,14 @@ fun VideoDetailScreen(
                 }
 
                 else -> {
-                    Box(
+                    PlaybackErrorState(
+                        message = resolveErrorMessage ?: "播放地址解析失败",
+                        onRetry = detail?.pc?.takeIf { it.isNotBlank() }?.let { pc ->
+                            { resolvePlayableUrl(pc, force = true) }
+                        },
+                        onBack = onBack,
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("播放地址解析失败", color = colors.textPrimary)
-                    }
+                    )
                 }
             }
             return@Surface
@@ -188,6 +259,11 @@ fun VideoDetailScreen(
                 detail == null -> {
                     ErrorState(
                         message = errorMessage ?: "加载详情失败。",
+                        onRetry = if (videoId > 0) {
+                            { reloadNonce += 1 }
+                        } else {
+                            null
+                        },
                         onBack = onBack,
                     )
                 }
@@ -236,6 +312,12 @@ fun VideoDetailScreen(
                                             modifier = Modifier.fillMaxWidth(),
                                             isFullScreen = false,
                                             onToggleFullScreen = {},
+                                            onPlaybackError = { message ->
+                                                resolveErrorMessage = message
+                                                resolvedUrl = ""
+                                            },
+                                            progressKey = video.id.takeIf { id -> id > 0 }?.toString()
+                                                ?: videoId.takeIf { id -> id > 0 }?.toString().orEmpty(),
                                             showFullScreenButton = false,
                                         )
                                     }
@@ -245,15 +327,17 @@ fun VideoDetailScreen(
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(20.dp),
+                                        colors = CardDefaults.cardColors(containerColor = colors.elevatedSurface),
                                     ) {
-                                        Box(
+                                        PlaybackErrorState(
+                                            message = resolveErrorMessage ?: "播放地址解析失败",
+                                            onRetry = video.pc.takeIf { it.isNotBlank() }?.let { pc ->
+                                                { resolvePlayableUrl(pc, force = true) }
+                                            },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .aspectRatio(16f / 9f),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text("播放地址解析失败", color = colors.textPrimary)
-                                        }
+                                        )
                                     }
                                 }
                             }
@@ -294,30 +378,8 @@ fun VideoDetailScreen(
                                 modifier = Modifier.weight(1f),
                                 icon = Icons.Rounded.PlayArrow,
                                 text = "播放",
-                                onClick = {
-                                    if (video.pc.isBlank()) {
-                                        Toast.makeText(context, "缺少播放地址", Toast.LENGTH_SHORT).show()
-                                        return@DetailActionButton
-                                    }
-                                    playRequested = true
-                                    if (resolvedUrl.isNotBlank() || isResolving) return@DetailActionButton
-
-                                    scope.launch {
-                                        isResolving = true
-                                        runCatching { repository.resolve115PlayableUrl(video.pc) }
-                                            .onSuccess { url ->
-                                                resolvedUrl = url
-                                            }
-                                            .onFailure { error ->
-                                                Toast.makeText(
-                                                    context,
-                                                    error.message ?: "播放地址解析失败",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                        isResolving = false
-                                    }
-                                },
+                                enabled = !isResolving,
+                                onClick = { resolvePlayableUrl(video.pc) },
                             )
                             DetailActionButton(
                                 modifier = Modifier.weight(1f),
@@ -326,26 +388,29 @@ fun VideoDetailScreen(
                                 enabled = !isFavoriteUpdating,
                                 onClick = {
                                     if (isFavoriteUpdating) return@DetailActionButton
+                                    isFavoriteUpdating = true
+                                    val nextFavorite = video.isFavorite != 1
                                     scope.launch {
-                                        isFavoriteUpdating = true
-                                        val nextFavorite = video.isFavorite != 1
-                                        runCatching {
-                                            repository.updateFavorite(video.id, nextFavorite)
-                                        }.onSuccess { favorite ->
-                                            detail = video.copy(isFavorite = if (favorite) 1 else 0)
-                                            Toast.makeText(
-                                                context,
-                                                if (favorite) "已收藏" else "已取消收藏",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }.onFailure { error ->
-                                            Toast.makeText(
-                                                context,
-                                                error.message ?: "收藏操作失败",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
+                                        try {
+                                            suspendRunCatching {
+                                                repository.updateFavorite(video.id, nextFavorite)
+                                            }.onSuccess { favorite ->
+                                                detail = detail?.copy(isFavorite = if (favorite) 1 else 0)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (favorite) "已收藏" else "已取消收藏",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }.onFailure { error ->
+                                                Toast.makeText(
+                                                    context,
+                                                    error.message ?: "收藏操作失败",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        } finally {
+                                            isFavoriteUpdating = false
                                         }
-                                        isFavoriteUpdating = false
                                     }
                                 },
                             )
@@ -355,7 +420,9 @@ fun VideoDetailScreen(
                                 text = "删除",
                                 enabled = !isDeleting,
                                 containerColor = colors.dangerSoft,
-                                onClick = { showDeleteDialog = true },
+                                onClick = {
+                                    if (!isDeleting) showDeleteDialog = true
+                                },
                             )
                         }
 
@@ -443,22 +510,26 @@ fun VideoDetailScreen(
                                 if (!isDeleting) showDeleteDialog = false
                             },
                             onConfirm = {
+                                if (isDeleting) return@DeleteConfirmDialog
+                                isDeleting = true
                                 scope.launch {
-                                    isDeleting = true
-                                    runCatching { repository.deleteMovie(video.id) }
-                                        .onSuccess { message ->
-                                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                                            showDeleteDialog = false
-                                            onBack()
-                                        }
-                                        .onFailure { error ->
-                                            Toast.makeText(
-                                                context,
-                                                error.message ?: "删除失败",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    isDeleting = false
+                                    try {
+                                        suspendRunCatching { repository.deleteMovie(video.id) }
+                                            .onSuccess { message ->
+                                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                                showDeleteDialog = false
+                                                onBack()
+                                            }
+                                            .onFailure { error ->
+                                                Toast.makeText(
+                                                    context,
+                                                    error.message ?: "删除失败",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                    } finally {
+                                        isDeleting = false
+                                    }
                                 }
                             },
                         )
@@ -660,8 +731,46 @@ private fun DetailTag(
 }
 
 @Composable
+private fun PlaybackErrorState(
+    message: String,
+    onRetry: (() -> Unit)?,
+    onBack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AppTheme.colors
+    Column(
+        modifier = modifier.padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = message,
+            color = colors.textPrimary,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (onRetry != null || onBack != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (onRetry != null) {
+                    Button(onClick = onRetry) {
+                        Text("重试")
+                    }
+                }
+                if (onBack != null) {
+                    FilledTonalButton(onClick = onBack) {
+                        Text("返回")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ErrorState(
     message: String,
+    onRetry: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val colors = AppTheme.colors
@@ -674,10 +783,23 @@ private fun ErrorState(
     ) {
         Text(text = message, color = colors.textPrimary)
         Spacer(modifier = Modifier.height(12.dp))
-        Button(onClick = onBack) {
-            Text("返回")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (onRetry != null) {
+                Button(onClick = onRetry) {
+                    Text("重试")
+                }
+            }
+            FilledTonalButton(onClick = onBack) {
+                Text("返回")
+            }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun formatFileSize(size: Long): String {

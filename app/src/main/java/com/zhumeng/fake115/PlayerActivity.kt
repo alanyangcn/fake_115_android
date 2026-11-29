@@ -8,15 +8,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowCompat
+import com.zhumeng.fake115.data.AppSettings
 import com.zhumeng.fake115.data.LibraryRepository
 import com.zhumeng.fake115.data.NetDiskRepository
+import com.zhumeng.fake115.data.SiteSession
 import com.zhumeng.fake115.data.model.LibraryMovie
 import com.zhumeng.fake115.data.model.NetDiskFile
 import com.zhumeng.fake115.ui.player.PlayerPlaylistItem
@@ -63,13 +68,24 @@ class PlayerActivity : ComponentActivity() {
 
         setContent {
             Fake115Theme {
+                val siteUser by remember { SiteSession.userFlow(applicationContext) }.collectAsState()
+                LaunchedEffect(siteUser) {
+                    if (siteUser == null) {
+                        finish()
+                    }
+                }
+                if (siteUser == null) {
+                    return@Fake115Theme
+                }
                 var playlist by remember { mutableStateOf(initialPlaylist) }
-                var currentIndex by remember { mutableStateOf(initialIndex.coerceIn(0, playlist.lastIndex)) }
+                var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, playlist.lastIndex)) }
                 val currentItem = playlist.getOrNull(currentIndex)
 
                 if (currentItem == null) {
-                    finish()
-                    } else {
+                    LaunchedEffect(Unit) {
+                        finish()
+                    }
+                } else {
                     VideoPlayerScreen(
                         itemId = currentItem.itemId,
                         title = currentItem.title,
@@ -116,7 +132,9 @@ class PlayerActivity : ComponentActivity() {
                             }
                         } else {
                             { id, favorite ->
-                                val updated = libraryRepository.updateFavorite(id.toInt(), favorite)
+                                val movieId = id.toIntOrNull()
+                                    ?: throw IllegalArgumentException("无效的视频 ID")
+                                val updated = libraryRepository.updateFavorite(movieId, favorite)
                                 playlist = playlist.map { item ->
                                     if (item.itemId == id) item.copy(isFavorite = updated) else item
                                 }
@@ -130,13 +148,17 @@ class PlayerActivity : ComponentActivity() {
                                 message
                             }
                         } else {
-                            { id -> libraryRepository.deleteMovie(id.toInt()) }
+                            { id ->
+                                val movieId = id.toIntOrNull()
+                                    ?: throw IllegalArgumentException("无效的视频 ID")
+                                libraryRepository.deleteMovie(movieId)
+                            }
                         },
                         classifyVideo = if (useNetDiskActions) {
                             { id ->
                                 val message = netDiskRepository.moveFile(
                                     fileId = id,
-                                    targetCid = NetDiskRepository.CLASSIFIED_TARGET_CID,
+                                    targetCid = AppSettings.getClassifiedTargetCid(applicationContext),
                                 )
                                 NetDiskRepository.notifyFileDeleted(id)
                                 message

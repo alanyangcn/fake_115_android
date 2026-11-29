@@ -21,23 +21,23 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.pullrefresh.PullRefreshIndicator
-import androidx.compose.material.pullrefresh.pullRefresh
-import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -59,8 +59,9 @@ import coil.compose.AsyncImage
 import com.zhumeng.fake115.data.model.Actress
 import com.zhumeng.fake115.data.model.FavoriteFilterMode
 import com.zhumeng.fake115.ui.theme.AppTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
 
-@OptIn(ExperimentalMaterialApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActressScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -71,14 +72,17 @@ fun ActressScreen(
     val colors = AppTheme.colors
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
-    val pullRefreshState = rememberPullRefreshState(
-        refreshing = state.isRefreshing,
-        onRefresh = viewModel::refresh,
-    )
+    val pullToRefreshState = rememberPullToRefreshState()
 
     LaunchedEffect(viewModel, context) {
         viewModel.toastMessages.collect { message ->
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(viewModel, gridState) {
+        viewModel.scrollToTopEvents.collect {
+            gridState.scrollToItem(0)
         }
     }
 
@@ -91,11 +95,22 @@ fun ActressScreen(
         )
     }
 
-    Box(
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing,
+        onRefresh = viewModel::refresh,
+        state = pullToRefreshState,
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.appBackground)
-            .pullRefresh(pullRefreshState),
+            .background(colors.appBackground),
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullToRefreshState,
+                isRefreshing = state.isRefreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = contentPadding.calculateTopPadding() + 58.dp),
+            )
+        },
     ) {
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(3),
@@ -112,17 +127,21 @@ fun ActressScreen(
         ) {
             when {
                 state.isLoading && state.actresses.isEmpty() -> {
-                    items(12) { ActressLoadingCard() }
+                    items(12, contentType = { "actress_loading" }) { ActressLoadingCard() }
                 }
 
                 state.actresses.isEmpty() -> {
-                    item(span = StaggeredGridItemSpan.FullLine) {
+                    item(span = StaggeredGridItemSpan.FullLine, contentType = "actress_empty") {
                         ActressEmptyState(errorMessage = state.errorMessage)
                     }
                 }
 
                 else -> {
-                    items(state.actresses, key = { it.id }) { actress ->
+                    items(
+                        items = state.actresses,
+                        key = { it.id },
+                        contentType = { "actress_card" },
+                    ) { actress ->
                         ActressCard(
                             actress = actress,
                             favoriteUpdating = actress.id in state.favoriteUpdatingIds,
@@ -134,7 +153,7 @@ fun ActressScreen(
                     }
 
                     if (state.isLoadingMore) {
-                        item(span = StaggeredGridItemSpan.FullLine) {
+                        item(span = StaggeredGridItemSpan.FullLine, contentType = "actress_loading_more") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -164,14 +183,6 @@ fun ActressScreen(
                     top = contentPadding.calculateTopPadding() + 8.dp,
                     bottom = 8.dp,
                 ),
-        )
-
-        PullRefreshIndicator(
-            refreshing = state.isRefreshing,
-            state = pullRefreshState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = contentPadding.calculateTopPadding() + 58.dp),
         )
     }
 }
@@ -507,8 +518,8 @@ private suspend fun LazyStaggeredGridState.loadMoreWhenNeeded(
     onLoadMore: () -> Unit,
 ) {
     snapshotFlow {
-        layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-    }.collect { lastVisible: Int ->
+        layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
+    }.distinctUntilChanged().collect { lastVisible: Int ->
         val triggerIndex = itemCount - 9
         if (hasMore && !isLoadingMore && itemCount > 0 && lastVisible >= triggerIndex) {
             onLoadMore()

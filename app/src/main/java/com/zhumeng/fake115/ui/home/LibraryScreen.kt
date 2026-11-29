@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Delete
@@ -40,9 +39,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.ViewStream
-import androidx.compose.material.pullrefresh.PullRefreshIndicator
-import androidx.compose.material.pullrefresh.pullRefresh
-import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,12 +46,16 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -87,9 +87,10 @@ import com.zhumeng.fake115.data.model.SortOption
 import com.zhumeng.fake115.data.model.ViewMode
 import com.zhumeng.fake115.ui.common.DeleteConfirmDialog
 import com.zhumeng.fake115.ui.theme.AppTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.time.LocalDate
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterialApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     onOpenPlayer: (LibraryMovie, List<LibraryMovie>) -> Unit,
@@ -102,10 +103,7 @@ fun LibraryScreen(
     val context = LocalContext.current
     val quickManagementEnabled by AppSettings.quickManagementEnabledFlow(context).collectAsState()
     val gridState = rememberLazyGridState()
-    val pullRefreshState = rememberPullRefreshState(
-        refreshing = state.isRefreshing,
-        onRefresh = viewModel::refresh,
-    )
+    val pullToRefreshState = rememberPullToRefreshState()
     val currentYear = remember { LocalDate.now().year }
     val yearOptions = remember(currentYear) { (currentYear downTo 2007).map(Int::toString) }
     val monthOptions = remember { (1..12).map { it.toString().padStart(2, '0') } }
@@ -117,6 +115,12 @@ fun LibraryScreen(
     LaunchedEffect(viewModel, context) {
         viewModel.toastMessages.collect { message ->
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(viewModel, gridState) {
+        viewModel.scrollToTopEvents.collect {
+            gridState.scrollToItem(0)
         }
     }
 
@@ -138,11 +142,22 @@ fun LibraryScreen(
         )
     }
 
-    Box(
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing,
+        onRefresh = viewModel::refresh,
+        state = pullToRefreshState,
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.appBackground)
-            .pullRefresh(pullRefreshState),
+            .background(colors.appBackground),
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullToRefreshState,
+                isRefreshing = state.isRefreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = listTopPadding),
+            )
+        },
     ) {
         LazyVerticalGrid(
             columns = if (state.viewMode == ViewMode.Normal) {
@@ -163,17 +178,21 @@ fun LibraryScreen(
         ) {
             when {
                 state.isLoading && state.movies.isEmpty() -> {
-                    items(8) { LoadingCard() }
+                    items(8, contentType = { "movie_loading" }) { LoadingCard() }
                 }
 
                 state.movies.isEmpty() -> {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "movie_empty") {
                         EmptyState(state.errorMessage)
                     }
                 }
 
                 else -> {
-                    items(state.movies, key = { it.id }) { movie ->
+                    items(
+                        items = state.movies,
+                        key = { it.id },
+                        contentType = { state.viewMode },
+                    ) { movie ->
                         MovieCard(
                             movie = movie,
                             viewMode = state.viewMode,
@@ -193,7 +212,7 @@ fun LibraryScreen(
                     }
 
                     if (state.isLoadingMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(span = { GridItemSpan(maxLineSpan) }, contentType = "movie_loading_more") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -226,14 +245,6 @@ fun LibraryScreen(
                     top = contentPadding.calculateTopPadding() + 8.dp,
                     bottom = 8.dp,
                 ),
-        )
-
-        PullRefreshIndicator(
-            refreshing = state.isRefreshing,
-            state = pullRefreshState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = listTopPadding),
         )
 
         activeDetailFilterLabel?.let { label ->
@@ -919,7 +930,7 @@ private suspend fun LazyGridState.loadMoreWhenNeeded(
 ) {
     snapshotFlow {
         layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-    }.collect { lastVisible: Int ->
+    }.distinctUntilChanged().collect { lastVisible: Int ->
         val triggerIndex = itemCount - 6
         if (hasMore && !isLoadingMore && itemCount > 0 && lastVisible >= triggerIndex) {
             onLoadMore()

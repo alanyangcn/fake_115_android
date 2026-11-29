@@ -6,10 +6,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 
 class DrivePendingException(message: String = "请求结果未确认，请刷新列表核对后再操作") : IOException(message)
@@ -26,7 +27,7 @@ class DriveOperations(private val context: Context) {
                     require(detail.optString("file_category") == "0") { "目标必须是文件夹" }
                     val paths = detail.optJSONArray("paths") ?: error("无法验证目标目录，请刷新后重试")
                     (0 until paths.length()).map { i ->
-                        val node = paths.getJSONObject(i)
+                        val node = paths.optJSONObject(i) ?: error("无法验证目标目录，请刷新后重试")
                         DriveContracts.id(node.optString("file_id", node.optString("cid")), true)
                     }
                 }
@@ -41,7 +42,7 @@ class DriveOperations(private val context: Context) {
                 var confirmed = false
                 repeat(6) { attempt ->
                     if (!confirmed) {
-                        confirmed = runCatching {
+                        confirmed = suspendRunCatching {
                             parent(request("details", mapOf("cid" to outbound.getValue("fid[0]")))) == outbound.getValue("pid")
                         }.getOrDefault(false)
                         if (!confirmed && attempt < 5) delay(500)
@@ -63,14 +64,14 @@ class DriveOperations(private val context: Context) {
                 mapOf("offset" to number("offset", 0, 0, 10_000_000), "limit" to number("limit", 100, 1, 1150)) +
                     if (resource == "recycle") mapOf("format" to "json") else emptyMap()
             }
-            "offline" -> { require(params.keys.all { it == "page" }); mapOf("page" to number("page", 1, 1, Int.MAX_VALUE)) }
-            "storage" -> { require(params.isEmpty()); emptyMap() }
+            "offline" -> { require(params.keys.all { it == "page" }) { "列表参数无效" }; mapOf("page" to number("page", 1, 1, Int.MAX_VALUE)) }
+            "storage" -> { require(params.isEmpty()) { "列表参数无效" }; emptyMap() }
             else -> throw IllegalArgumentException("不支持的网盘列表")
         }
         request(if (resource == "offline") "offlineList" else resource, outbound)
     }
 
-    internal fun request(operation: String, params: Map<String, String>): JSONObject {
+    internal suspend fun request(operation: String, params: Map<String, String>): JSONObject {
         val endpoint = endpoints[operation] ?: throw IllegalArgumentException("不支持的网盘接口")
         val form = params.toMutableMap()
         val cookie = CookieStore.requireCookie(context)
@@ -88,70 +89,63 @@ class DriveOperations(private val context: Context) {
         val isPost = endpoint.first == "POST"
         val write = isPost && operation != "offlineList"
         val address = host + endpoint.second + if (!isPost && encoded.isNotEmpty()) (if ('?' in endpoint.second) "&" else "?") + encoded else ""
-        val connection = (URL(address).openConnection() as HttpURLConnection).apply {
-            requestMethod = endpoint.first
-            instanceFollowRedirects = false
-            connectTimeout = 30_000; readTimeout = 30_000
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", ApiConfig.USER_AGENT_115)
-            setRequestProperty("Cookie", cookie)
-            setRequestProperty("Referer", "https://115.com/")
-            if (isPost) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
-                // Streaming prevents HttpURLConnection from silently replaying a buffered POST.
-                setFixedLengthStreamingMode(encoded.toByteArray(Charsets.UTF_8).size)
-            }
+
+        val requestBuilder = Request.Builder()
+            .url(address)
+            .header("Accept", "application/json")
+            .header("User-Agent", ApiConfig.USER_AGENT_115)
+            .header("Cookie", cookie)
+            .header("Referer", "https://115.com/")
+
+        if (isPost) {
+            requestBuilder.post(encoded.toByteArray(Charsets.UTF_8).toRequestBody(formMediaType))
+        } else {
+            requestBuilder.get()
         }
+
         try {
-            if (isPost) connection.outputStream.use { it.write(encoded.toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                if (write) throw DrivePendingException()
-                error("115 请求失败（HTTP $status）")
-            }
-            val body = connection.inputStream.bufferedReader().use { reader ->
-                val result = StringBuilder()
-                val buffer = CharArray(8192)
-                while (true) {
-                    val n = reader.read(buffer)
-                    if (n < 0) break
-                    result.append(buffer, 0, n)
-                    if (result.length > 20_000_000) throw IOException("响应过大")
+            HttpClients.drive.awaitResponse(
+                request = requestBuilder.build(),
+                retryIdempotentGet = !isPost,
+            ).use { response ->
+                val status = response.code
+                if (status !in 200..299) {
+                    if (write) throw DrivePendingException()
+                    error("115 请求失败（HTTP $status）")
                 }
-                result.toString()
-            }
-            val json = try { JSONObject(body) } catch (_: Exception) {
-                if (write) throw DrivePendingException()
-                error("115 响应格式异常")
-            }
-            if (operation == "storage") {
-                val stats = json.optJSONObject("1") ?: error("无法读取容量信息")
-                val total = stats.optString("total").toDoubleOrNull()
-                val used = stats.optString("used").toDoubleOrNull()
-                check(total != null && used != null && total.isFinite() && used.isFinite() && total >= 0 && used >= 0) { "无法读取容量信息" }
+                val body = response.body.readBoundedUtf8(HttpClients.MAX_DRIVE_RESPONSE_BYTES)
+                val json = try { JSONObject(body) } catch (_: Exception) {
+                    if (write) throw DrivePendingException()
+                    error("115 响应格式异常")
+                }
+                if (operation == "storage") {
+                    val stats = json.optJSONObject("1") ?: error("无法读取容量信息")
+                    val total = stats.optString("total").toDoubleOrNull()
+                    val used = stats.optString("used").toDoubleOrNull()
+                    check(total != null && used != null && total.isFinite() && used.isFinite() && total >= 0 && used >= 0) { "无法读取容量信息" }
+                    return json
+                }
+                ensureSuccess(json)
                 return json
             }
-            ensureSuccess(json)
-            return json
         } catch (e: DrivePendingException) {
             throw e
         } catch (_: IOException) {
             if (write) throw DrivePendingException()
             throw IOException("无法连接 115，请稍后重试")
-        } finally {
-            connection.disconnect()
         }
     }
 
     private fun parent(detail: JSONObject): String {
         val paths = detail.optJSONArray("paths") ?: error("无法确认文件所在目录")
         check(paths.length() > 0) { "无法确认文件所在目录" }
-        return DriveContracts.id(paths.getJSONObject(paths.length() - 1).optString("file_id"), true)
+        val lastNode = paths.optJSONObject(paths.length() - 1) ?: error("无法确认文件所在目录")
+        return DriveContracts.id(lastNode.optString("file_id"), true)
     }
 
     companion object {
         private val writes = Mutex()
+        private val formMediaType = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
         private val endpoints = mapOf(
             "files" to ("GET" to "/files"), "search" to ("GET" to "/files/search"), "details" to ("GET" to "/category/get"),
             "folders" to ("POST" to "/files/add"), "rename" to ("POST" to "/files/batch_rename"),
@@ -162,7 +156,8 @@ class DriveOperations(private val context: Context) {
             "storage" to ("GET" to "/index.php"), "offlineSign" to ("GET" to "/?ct=offline&ac=space"),
             "offlineList" to ("POST" to "/web/lixian/?ct=lixian&ac=task_lists"), "offlineAdd" to ("POST" to "/web/lixian/?ct=lixian&ac=add_task_url"), "offlineDelete" to ("POST" to "/web/lixian/?ct=lixian&ac=task_del"),
         )
-        private fun ensureSuccess(json: JSONObject) {
+
+        internal fun ensureSuccess(json: JSONObject) {
             if (json.optString("state") in setOf("true", "1")) return
             val code = listOf("errno", "errNo", "errcode", "errCode", "msg_code", "code").firstNotNullOfOrNull { key -> json.opt(key)?.toString() }
             val message = listOf("error", "message", "msg").joinToString(" ") { json.optString(it) }

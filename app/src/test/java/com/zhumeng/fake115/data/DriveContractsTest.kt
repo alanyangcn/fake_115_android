@@ -11,6 +11,12 @@ class DriveContractsTest {
         assertEquals("0", query["cid"])
         assertEquals("0", query["fc_mix"])
     }
+    @Test fun listForcesRequestedSortOverFolderMemory() {
+        val query = NetDiskQuery(orderBy = "file_name", asc = 1).toMap()
+        assertEquals("1", query["custom_order"])
+        assertEquals("file_name", query["o"])
+        assertEquals("1", query["asc"])
+    }
     @Test fun idsPreservePrecisionAndRejectRootForFiles() {
         assertEquals("3453630900415081379", DriveContracts.id("3453630900415081379"))
         assertEquals("0", DriveContracts.id("0", true))

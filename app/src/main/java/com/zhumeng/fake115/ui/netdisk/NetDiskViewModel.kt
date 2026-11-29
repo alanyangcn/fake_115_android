@@ -4,26 +4,23 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zhumeng.fake115.data.AppSettings
 import com.zhumeng.fake115.data.NetDiskRepository
+import com.zhumeng.fake115.data.suspendRunCatching
 import com.zhumeng.fake115.data.model.FavoriteFilterMode
 import com.zhumeng.fake115.data.model.NetDiskFile
 import com.zhumeng.fake115.data.model.NetDiskPathNode
 import com.zhumeng.fake115.data.model.NetDiskQuery
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
 import kotlin.math.ceil
 
 private const val LOAD_ERROR = "加载网盘文件失败。"
@@ -81,7 +78,6 @@ data class NetDiskUiState(
     val starUpdatingIds: Set<String> = emptySet(),
     val deletingIds: Set<String> = emptySet(),
     val movingIds: Set<String> = emptySet(),
-    val restoredFromCache: Boolean = false,
 ) {
     val hasMore: Boolean
         get() = rawFiles.size + offset < count
@@ -99,32 +95,59 @@ data class NetDiskUiState(
         get() = offset + limit < count
 }
 
+const val CATEGORY_VIDEO = "4"
+
+// 115 文件类型筛选（type 参数），顺序参照 115 网页导航；空字符串表示全部。
+val NET_DISK_CATEGORIES = linkedMapOf(
+    "" to "全部",
+    CATEGORY_VIDEO to "视频",
+    "3" to "音频",
+    "2" to "图片",
+    "1" to "文档",
+    "6" to "软件",
+    "5" to "压缩包",
+    "other" to "其他",
+)
+
 class NetDiskViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
     private val repository = NetDiskRepository(application)
+    private var hasInitialized = false
     private var requestGeneration = 0
     private var loadJob: Job? = null
     private var searchJob: Job? = null
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val cacheFile = File(application.filesDir, CACHE_FILE_NAME)
     private val _uiState = MutableStateFlow(loadSavedFilters())
     val uiState: StateFlow<NetDiskUiState> = _uiState.asStateFlow()
-    private val _toastMessages = MutableSharedFlow<String>()
-    val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
+    private val _toastMessages = Channel<String>(Channel.BUFFERED)
+    val toastMessages: Flow<String> = _toastMessages.receiveAsFlow()
 
     init {
         observeRepositoryEvents()
+    }
+
+    fun ensureLoaded() {
+        if (hasInitialized) return
+        hasInitialized = true
         val current = _uiState.value
-        if (!current.restoredFromCache) {
-            loadFiles(
-                cid = current.currentCid,
-                offset = 0,
-                isRefreshing = false,
-                append = false,
-                onlyVideos = current.onlyVideos,
-            )
-        }
+        loadFiles(
+            cid = current.currentCid,
+            offset = 0,
+            isRefreshing = false,
+            append = false,
+            onlyVideos = current.onlyVideos,
+        )
+    }
+
+    fun reset() {
+        loadJob?.cancel()
+        searchJob?.cancel()
+        loadJob = null
+        searchJob = null
+        hasInitialized = false
+        requestGeneration += 1
+        _uiState.value = NetDiskUiState()
     }
 
     private fun observeRepositoryEvents() {
@@ -147,9 +170,9 @@ class NetDiskViewModel(
             }
             state.copy(
                 rawFiles = rawFiles,
-                files = rawFiles.toDisplayedFiles(state.favoriteFilter, state.durationSortOrder, state.searchInput),
+                files = rawFiles.toDisplayedFiles(state.favoriteFilter, state.durationSortOrder),
             )
-        }.also { saveContentCacheAsync() }
+        }
     }
 
     private fun removeFileLocally(fileId: String) {
@@ -158,10 +181,10 @@ class NetDiskViewModel(
             val rawFiles = state.rawFiles.filterNot { it.id == fileId }
             state.copy(
                 rawFiles = rawFiles,
-                files = rawFiles.toDisplayedFiles(state.favoriteFilter, state.durationSortOrder, state.searchInput),
+                files = rawFiles.toDisplayedFiles(state.favoriteFilter, state.durationSortOrder),
                 count = if (existed) (state.count - 1).coerceAtLeast(0) else state.count,
             )
-        }.also { saveContentCacheAsync() }
+        }
     }
 
     fun refresh() {
@@ -228,19 +251,6 @@ class NetDiskViewModel(
         )
     }
 
-    fun toggleVideoFilter() {
-        val nextOnlyVideos = !_uiState.value.onlyVideos
-        _uiState.update {
-            it.copy(
-                onlyVideos = nextOnlyVideos,
-                category = if (nextOnlyVideos) "4" else "",
-                durationSortOrder = if (nextOnlyVideos) it.durationSortOrder else null,
-            )
-        }
-        saveFilters()
-        reloadFromFirstPage(onlyVideos = nextOnlyVideos)
-    }
-
     fun cycleFavoriteFilter() {
         _uiState.update { state ->
             val next = when (state.favoriteFilter) {
@@ -250,7 +260,7 @@ class NetDiskViewModel(
             }
             state.copy(
                 favoriteFilter = next,
-                files = state.rawFiles.toDisplayedFiles(next, state.durationSortOrder, state.searchInput),
+                files = state.rawFiles.toDisplayedFiles(next, state.durationSortOrder),
             )
         }
         saveFilters()
@@ -264,8 +274,32 @@ class NetDiskViewModel(
         searchJob?.cancel()
         loadJob?.cancel()
         requestGeneration++
-        _uiState.update { it.copy(searchInput = value, rawFiles = emptyList(), files = emptyList(), isLoading = true, isLoadingMore = false, isLoadingAll = false, contentResetVersion = it.contentResetVersion + 1) }
-        searchJob = viewModelScope.launch { delay(400); reloadFromFirstPage(_uiState.value.onlyVideos) }
+        _uiState.update {
+            it.copy(
+                searchInput = value,
+                rawFiles = emptyList(),
+                files = emptyList(),
+                count = 0,
+                offset = 0,
+                isLoading = true,
+                isRefreshing = false,
+                isLoadingMore = false,
+                isLoadingAll = false,
+                errorMessage = null,
+                contentResetVersion = it.contentResetVersion + 1,
+            )
+        }
+        searchJob = viewModelScope.launch {
+            delay(350)
+            searchJob = null
+            reloadFromFirstPage(_uiState.value.onlyVideos)
+        }
+    }
+
+    fun submitSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        reloadFromFirstPage(_uiState.value.onlyVideos)
     }
 
     fun setSearchAll(all: Boolean) {
@@ -274,8 +308,17 @@ class NetDiskViewModel(
     }
 
     fun setCategory(category: String) {
-        _uiState.update { it.copy(category = category, onlyVideos = category == "4", durationSortOrder = null) }
-        reloadFromFirstPage(category == "4")
+        if (category !in NET_DISK_CATEGORIES) return
+        val onlyVideos = category == CATEGORY_VIDEO
+        _uiState.update {
+            it.copy(
+                category = category,
+                onlyVideos = onlyVideos,
+                durationSortOrder = if (onlyVideos) it.durationSortOrder else null,
+            )
+        }
+        saveFilters()
+        reloadFromFirstPage(onlyVideos)
     }
 
     fun setLabelFilter(id: String) {
@@ -340,12 +383,11 @@ class NetDiskViewModel(
                 }
                 state.copy(
                     durationSortOrder = next,
-                    files = state.rawFiles.toDisplayedFiles(state.favoriteFilter, next, state.searchInput),
+                    files = state.rawFiles.toDisplayedFiles(state.favoriteFilter, next),
                 )
             }
         }
         saveFilters()
-        saveContentCacheAsync()
     }
 
     fun toggleFileStar(fileId: String) {
@@ -357,10 +399,10 @@ class NetDiskViewModel(
             it.copy(starUpdatingIds = it.starUpdatingIds + fileId)
         }
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 repository.updateStar(fileId = fileId, star = nextStarred)
             }.onFailure { error ->
-                _toastMessages.emit(error.message ?: "星标操作失败")
+                _toastMessages.trySend(error.message ?: "星标操作失败")
             }
             _uiState.update {
                 it.copy(starUpdatingIds = it.starUpdatingIds - fileId)
@@ -376,10 +418,10 @@ class NetDiskViewModel(
             it.copy(deletingIds = it.deletingIds + fileId)
         }
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 repository.deleteFile(fileId)
                 NetDiskRepository.notifyFileDeleted(fileId)
-            }.onFailure { error -> _toastMessages.emit(error.message ?: "删除失败") }
+            }.onFailure { error -> _toastMessages.trySend(error.message ?: "删除失败") }
             _uiState.update {
                 it.copy(deletingIds = it.deletingIds - fileId)
             }
@@ -396,16 +438,16 @@ class NetDiskViewModel(
             it.copy(movingIds = it.movingIds + fileId)
         }
         viewModelScope.launch {
-            runCatching {
+            suspendRunCatching {
                 repository.moveFile(
                     fileId = fileId,
-                    targetCid = NetDiskRepository.CLASSIFIED_TARGET_CID,
+                    targetCid = AppSettings.getClassifiedTargetCid(getApplication()),
                 )
             }.onSuccess { message ->
                 removeFileLocally(fileId)
-                _toastMessages.emit(message.ifBlank { "已移动到分类目录" })
+                _toastMessages.trySend(message.ifBlank { "已移动到分类目录" })
             }.onFailure { error ->
-                _toastMessages.emit(error.message ?: "移动失败。")
+                _toastMessages.trySend(error.message ?: "移动失败。")
             }
             _uiState.update {
                 it.copy(movingIds = it.movingIds - fileId)
@@ -434,13 +476,17 @@ class NetDiskViewModel(
                 it.name == prefs.getString(KEY_VIEW_MODE, NetDiskViewMode.List.name)
             } ?: NetDiskViewMode.List,
         )
-        return filteredState.copy(category = if (filteredState.onlyVideos) "4" else "")
+        // 旧版本只保存了“仅视频”开关，没有保存过类型时按它推断。
+        val category = prefs.getString(KEY_CATEGORY, null)?.takeIf { it in NET_DISK_CATEGORIES }
+            ?: if (filteredState.onlyVideos) CATEGORY_VIDEO else ""
+        return filteredState.copy(category = category, onlyVideos = category == CATEGORY_VIDEO)
     }
 
     private fun saveFilters() {
         val current = _uiState.value
         prefs.edit()
             .putBoolean(KEY_ONLY_VIDEOS, current.onlyVideos)
+            .putString(KEY_CATEGORY, current.category)
             .putString(KEY_FAVORITE_FILTER, current.favoriteFilter.name)
             .putString(KEY_SORT_OPTION, current.sortOption.queryValue)
             .putBoolean(KEY_IS_ASCENDING, current.isAscending)
@@ -535,7 +581,7 @@ class NetDiskViewModel(
                 )
             }
 
-            runCatching {
+            suspendRunCatching {
                 val allFiles = mutableListOf<NetDiskFile>()
                 var nextOffset = 0
                 var totalCount = 0
@@ -579,20 +625,18 @@ class NetDiskViewModel(
                         isRefreshing = false,
                         isLoadingMore = false,
                         rawFiles = result.files,
-                        files = result.files.toDisplayedFiles(it.favoriteFilter, it.durationSortOrder, it.searchInput),
+                        files = result.files.toDisplayedFiles(it.favoriteFilter, it.durationSortOrder),
                         count = result.count,
                         offset = 0,
                         limit = pageLimit,
                         currentCid = result.cid,
                         path = result.path,
-                        restoredFromCache = false,
                     )
                 }
                 prefs.edit()
                     .putInt(KEY_PAGE_SIZE, pageLimit)
                     .putString(KEY_CURRENT_CID, result.cid)
                     .apply()
-                saveContentCacheAsync()
             }.onFailure { error ->
                 if (generation != requestGeneration) return@launch
                 _uiState.update {
@@ -625,6 +669,9 @@ class NetDiskViewModel(
         append: Boolean,
         onlyVideos: Boolean,
     ) {
+        hasInitialized = true
+        searchJob?.cancel()
+        searchJob = null
         loadJob?.cancel()
         val generation = ++requestGeneration
         loadJob = viewModelScope.launch {
@@ -644,7 +691,7 @@ class NetDiskViewModel(
                 )
             }
 
-            runCatching {
+            suspendRunCatching {
                 repository.fetchFiles(
                     NetDiskQuery(
                         cid = cid,
@@ -668,13 +715,12 @@ class NetDiskViewModel(
                         isLoadingMore = false,
                         errorMessage = null,
                         rawFiles = rawFiles,
-                        files = rawFiles.toDisplayedFiles(it.favoriteFilter, it.durationSortOrder, it.searchInput),
+                        files = rawFiles.toDisplayedFiles(it.favoriteFilter, it.durationSortOrder),
                         count = response.count,
                         offset = if (append) it.offset else response.offset,
                         limit = response.limit,
                         currentCid = cid,
                         path = response.path,
-                        restoredFromCache = false,
                     )
                 }
                 if (!append) {
@@ -682,7 +728,6 @@ class NetDiskViewModel(
                         .putString(KEY_CURRENT_CID, cid)
                         .apply()
                 }
-                saveContentCacheAsync()
             }.onFailure { error ->
                 if (generation != requestGeneration) return@launch
                 _uiState.update {
@@ -697,48 +742,10 @@ class NetDiskViewModel(
         }
     }
 
-    private fun loadContentCache(baseState: NetDiskUiState): NetDiskUiState? {
-        return runCatching {
-            if (!cacheFile.exists()) return null
-            val json = JSONObject(cacheFile.readText())
-            val rawFiles = json.optJSONArray("files").toNetDiskFiles()
-            baseState.copy(
-                isLoading = false,
-                rawFiles = rawFiles,
-                files = rawFiles.toDisplayedFiles(baseState.favoriteFilter, baseState.durationSortOrder, baseState.searchInput),
-                count = json.optInt("count", rawFiles.size),
-                offset = json.optInt("offset", 0),
-                limit = json.optInt("limit", baseState.limit).takeIf { it > 0 } ?: baseState.limit,
-                currentCid = json.optString("currentCid", baseState.currentCid).ifBlank { "0" },
-                path = json.optJSONArray("path").toNetDiskPath(),
-                restoredFromCache = true,
-            )
-        }.getOrNull()
-    }
-
-    private fun saveContentCacheAsync() {
-        viewModelScope.launch(Dispatchers.IO) {
-            saveContentCache(_uiState.value)
-        }
-    }
-
-    private fun saveContentCache(state: NetDiskUiState) {
-        runCatching {
-            val json = JSONObject()
-                .put("count", state.count)
-                .put("offset", state.offset)
-                .put("limit", state.limit)
-                .put("currentCid", state.currentCid)
-                .put("path", state.path.toPathJsonArray())
-                .put("files", state.rawFiles.toFileJsonArray())
-            cacheFile.writeText(json.toString())
-        }
-    }
-
     private companion object {
         const val PREFS_NAME = "netdisk_prefs"
-        const val CACHE_FILE_NAME = "netdisk_content_cache.json"
         const val KEY_ONLY_VIDEOS = "only_videos"
+        const val KEY_CATEGORY = "category"
         const val KEY_FAVORITE_FILTER = "favorite_filter"
         const val KEY_SORT_OPTION = "sort_option"
         const val KEY_IS_ASCENDING = "is_ascending"
@@ -759,126 +766,24 @@ private data class LoadedNetDiskFiles(
     val path: List<NetDiskPathNode>,
 )
 
-private fun List<NetDiskFile>.toFileJsonArray(): JSONArray {
-    return JSONArray().also { array ->
-        forEach { file ->
-            array.put(
-                JSONObject()
-                    .put("id", file.id)
-                    .put("parentId", file.parentId)
-                    .put("isDirectory", file.isDirectory)
-                    .put("n", file.n)
-                    .putNullable("ns", file.ns)
-                    .putNullable("remark", file.remark)
-                    .put("size", file.size)
-                    .putNullable("updateTime", file.updateTime)
-                    .putNullable("uploadTime", file.uploadTime)
-                    .putNullable("durationSeconds", file.durationSeconds)
-                    .putNullable("fileType", file.fileType)
-                    .putNullable("suffix", file.suffix)
-                    .put("isStarred", file.isStarred)
-                    .put("isEncrypted", file.isEncrypted)
-                    .put("isVideo", file.isVideo)
-                    .putNullable("thumbnail", file.thumbnail)
-                    .putNullable("pc", file.pc)
-            )
-        }
-    }
-}
-
-private fun JSONArray?.toNetDiskFiles(): List<NetDiskFile> {
-    if (this == null) return emptyList()
-    return buildList {
-        for (index in 0 until length()) {
-            val row = optJSONObject(index) ?: continue
-            add(
-                NetDiskFile(
-                    id = row.optString("id"),
-                    parentId = row.optString("parentId"),
-                    isDirectory = row.optBoolean("isDirectory"),
-                    n = row.optString("n"),
-                    ns = row.optNullableString("ns"),
-                    remark = row.optNullableString("remark"),
-                    size = row.optLong("size"),
-                    updateTime = row.optNullableLong("updateTime"),
-                    uploadTime = row.optNullableLong("uploadTime"),
-                    durationSeconds = row.optNullableLong("durationSeconds"),
-                    fileType = row.optNullableString("fileType"),
-                    suffix = row.optNullableString("suffix"),
-                    isStarred = row.optBoolean("isStarred"),
-                    isEncrypted = row.optBoolean("isEncrypted"),
-                    isVideo = row.optBoolean("isVideo"),
-                    thumbnail = row.optNullableString("thumbnail"),
-                    pc = row.optNullableString("pc"),
-                )
-            )
-        }
-    }
-}
-
-private fun List<NetDiskPathNode>.toPathJsonArray(): JSONArray {
-    return JSONArray().also { array ->
-        forEach { node ->
-            array.put(
-                JSONObject()
-                    .put("cid", node.cid)
-                    .putNullable("pid", node.pid)
-                    .put("name", node.name)
-            )
-        }
-    }
-}
-
-private fun JSONArray?.toNetDiskPath(): List<NetDiskPathNode> {
-    if (this == null) return emptyList()
-    return buildList {
-        for (index in 0 until length()) {
-            val row = optJSONObject(index) ?: continue
-            add(
-                NetDiskPathNode(
-                    cid = row.optString("cid"),
-                    pid = row.optNullableString("pid"),
-                    name = row.optString("name"),
-                )
-            )
-        }
-    }
-}
-
-private fun JSONObject.putNullable(name: String, value: Any?): JSONObject {
-    return put(name, value ?: JSONObject.NULL)
-}
-
-private fun JSONObject.optNullableString(name: String): String? {
-    if (!has(name) || isNull(name)) return null
-    return optString(name).takeIf { it.isNotEmpty() && it != "null" }
-}
-
-private fun JSONObject.optNullableLong(name: String): Long? {
-    if (!has(name) || isNull(name)) return null
-    return optLong(name)
-}
-
 private fun List<NetDiskFile>.toDisplayedFiles(
     filter: FavoriteFilterMode,
     durationSortOrder: NetDiskDurationSortOrder?,
-    searchInput: String = "",
 ): List<NetDiskFile> {
     val filtered = when (filter) {
         FavoriteFilterMode.All -> this
         FavoriteFilterMode.Favorite -> filter { it.isStarred }
         FavoriteFilterMode.Unfavorite -> filterNot { it.isStarred }
     }
-    val searched = filtered
     return when (durationSortOrder) {
-        NetDiskDurationSortOrder.Asc -> searched.sortedWith(
+        NetDiskDurationSortOrder.Asc -> filtered.sortedWith(
             compareBy<NetDiskFile> { it.durationSeconds == null }
                 .thenBy { it.durationSeconds ?: Long.MAX_VALUE }
         )
-        NetDiskDurationSortOrder.Desc -> searched.sortedWith(
+        NetDiskDurationSortOrder.Desc -> filtered.sortedWith(
             compareBy<NetDiskFile> { it.durationSeconds == null }
                 .thenByDescending { it.durationSeconds ?: Long.MIN_VALUE }
         )
-        null -> searched
+        null -> filtered
     }
 }

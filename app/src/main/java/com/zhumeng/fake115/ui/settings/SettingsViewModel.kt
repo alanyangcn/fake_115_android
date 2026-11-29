@@ -6,10 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.zhumeng.fake115.data.ApiConfig
 import com.zhumeng.fake115.data.AppSettings
 import com.zhumeng.fake115.data.CookieStore
+import com.zhumeng.fake115.data.NetDiskRepository
 import com.zhumeng.fake115.data.SiteApi
 import com.zhumeng.fake115.data.SiteSession
 import com.zhumeng.fake115.data.SiteUser
+import com.zhumeng.fake115.data.suspendRunCatching
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,9 +23,16 @@ import kotlinx.coroutines.withContext
 data class SettingsUiState(
     val cookieInput: String = "",
     val isFetching: Boolean = false,
+    val isSavingCookie: Boolean = false,
+    val isLoggingOut: Boolean = false,
     val message: String? = null,
     val hasSavedCookie: Boolean = false,
     val quickManagementEnabled: Boolean = false,
+    val apiBaseUrlInput: String = ApiConfig.BASE_URL,
+    val savedApiBaseUrl: String = ApiConfig.BASE_URL,
+    val classifiedTargetCidInput: String = NetDiskRepository.CLASSIFIED_TARGET_CID,
+    val savedClassifiedTargetCid: String = NetDiskRepository.CLASSIFIED_TARGET_CID,
+    val advancedMessage: String? = null,
 )
 
 class SettingsViewModel(
@@ -33,14 +43,29 @@ class SettingsViewModel(
             CookieStore.getCookie(application)
         ).copy(
             quickManagementEnabled = AppSettings.isQuickManagementEnabled(application),
+            apiBaseUrlInput = AppSettings.getApiBaseUrl(application),
+            savedApiBaseUrl = AppSettings.getApiBaseUrl(application),
+            classifiedTargetCidInput = AppSettings.getClassifiedTargetCid(application),
+            savedClassifiedTargetCid = AppSettings.getClassifiedTargetCid(application),
         )
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
     val siteUser: StateFlow<SiteUser?> = SiteSession.userFlow(application)
+    private var fetchCookieJob: Job? = null
 
     fun logout() {
-        viewModelScope.launch(Dispatchers.IO) {
-            SiteApi.logout(getApplication())
+        if (_uiState.value.isLoggingOut) return
+        fetchCookieJob?.cancel()
+        fetchCookieJob = null
+        _uiState.update { it.copy(isLoggingOut = true, isFetching = false) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    SiteApi.logout(getApplication())
+                }
+            } finally {
+                _uiState.update { it.copy(isLoggingOut = false) }
+            }
         }
     }
 
@@ -54,18 +79,40 @@ class SettingsViewModel(
     }
 
     fun saveCookie() {
-        val cookie = _uiState.value.cookieInput.trim()
-        CookieStore.saveCookie(getApplication(), cookie)
-        _uiState.update {
-            it.copy(
-                cookieInput = cookie,
-                hasSavedCookie = cookie.isNotBlank(),
-                message = if (cookie.isBlank()) {
-                    "Cookie 已清空。"
-                } else {
-                    "Cookie 已保存到本地。"
-                },
-            )
+        val state = _uiState.value
+        if (state.isFetching || state.isSavingCookie) return
+        val cookie = state.cookieInput.trim()
+        _uiState.update { it.copy(isSavingCookie = true, message = null) }
+        viewModelScope.launch {
+            try {
+                suspendRunCatching {
+                    withContext(Dispatchers.IO) {
+                        CookieStore.saveCookie(getApplication(), cookie)
+                    }
+                }.onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            cookieInput = cookie,
+                            hasSavedCookie = cookie.isNotBlank(),
+                            isSavingCookie = false,
+                            message = if (cookie.isBlank()) {
+                                "Cookie 已清空。"
+                            } else {
+                                "Cookie 已保存到本地。"
+                            },
+                        )
+                    }
+                }.onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isSavingCookie = false,
+                            message = error.message ?: "Cookie 保存失败，请重试。",
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isSavingCookie = false) }
+            }
         }
     }
 
@@ -76,35 +123,110 @@ class SettingsViewModel(
         }
     }
 
+    fun onApiBaseUrlChanged(value: String) {
+        _uiState.update { it.copy(apiBaseUrlInput = value, advancedMessage = null) }
+    }
+
+    fun onClassifiedTargetCidChanged(value: String) {
+        _uiState.update { it.copy(classifiedTargetCidInput = value, advancedMessage = null) }
+    }
+
+    fun saveAdvancedSettings() {
+        val state = _uiState.value
+        val previousUrl = AppSettings.getApiBaseUrl(getApplication())
+        runCatching {
+            val savedUrl = AppSettings.setApiBaseUrl(getApplication(), state.apiBaseUrlInput)
+            val savedCid = AppSettings.setClassifiedTargetCid(getApplication(), state.classifiedTargetCidInput)
+            savedUrl to savedCid
+        }.onSuccess { (savedUrl, savedCid) ->
+            val urlChanged = savedUrl != previousUrl
+            _uiState.update {
+                it.copy(
+                    apiBaseUrlInput = savedUrl,
+                    savedApiBaseUrl = savedUrl,
+                    classifiedTargetCidInput = savedCid,
+                    savedClassifiedTargetCid = savedCid,
+                    advancedMessage = if (urlChanged) "配置已保存，请重新登录。" else "配置已保存。",
+                )
+            }
+            if (urlChanged) {
+                fetchCookieJob?.cancel()
+                fetchCookieJob = null
+                _uiState.update { it.copy(isFetching = false) }
+                SiteSession.clear(getApplication())
+            }
+        }.onFailure { error ->
+            _uiState.update {
+                it.copy(advancedMessage = error.message ?: "配置格式无效。")
+            }
+        }
+    }
+
+    fun resetAdvancedSettings() {
+        val previousUrl = AppSettings.getApiBaseUrl(getApplication())
+        runCatching {
+            val defaultUrl = AppSettings.setApiBaseUrl(getApplication(), ApiConfig.BASE_URL)
+            val defaultCid = AppSettings.setClassifiedTargetCid(getApplication(), NetDiskRepository.CLASSIFIED_TARGET_CID)
+            defaultUrl to defaultCid
+        }.onSuccess { (defaultUrl, defaultCid) ->
+            val urlChanged = defaultUrl != previousUrl
+            _uiState.update {
+                it.copy(
+                    apiBaseUrlInput = defaultUrl,
+                    savedApiBaseUrl = defaultUrl,
+                    classifiedTargetCidInput = defaultCid,
+                    savedClassifiedTargetCid = defaultCid,
+                    advancedMessage = if (urlChanged) "已恢复默认配置，请重新登录。" else "已恢复默认配置。",
+                )
+            }
+            if (urlChanged) {
+                fetchCookieJob?.cancel()
+                fetchCookieJob = null
+                _uiState.update { it.copy(isFetching = false) }
+                SiteSession.clear(getApplication())
+            }
+        }.onFailure { error ->
+            _uiState.update {
+                it.copy(advancedMessage = error.message ?: "恢复默认配置失败。")
+            }
+        }
+    }
+
     fun fetchCookie() {
-        if (_uiState.value.isFetching) return
+        val state = _uiState.value
+        if (state.isFetching || state.isSavingCookie) return
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isFetching = true, message = null) }
-
-            runCatching { fetchCookieFromServer() }
-                .onSuccess { cookie ->
-                    _uiState.update {
-                        it.copy(
-                            cookieInput = cookie,
-                            isFetching = false,
-                            message = "已成功获取 Cookie，请点击保存。",
-                        )
+        _uiState.update { it.copy(isFetching = true, message = null) }
+        fetchCookieJob?.cancel()
+        fetchCookieJob = viewModelScope.launch {
+            try {
+                suspendRunCatching { fetchCookieFromServer() }
+                    .onSuccess { cookie ->
+                        _uiState.update {
+                            it.copy(
+                                cookieInput = cookie,
+                                isFetching = false,
+                                message = "已成功获取 Cookie，请点击保存。",
+                            )
+                        }
                     }
-                }
-                .onFailure { error ->
-                    _uiState.update {
-                        it.copy(
-                            isFetching = false,
-                            message = error.message ?: "获取 Cookie 失败。",
-                        )
+                    .onFailure { error ->
+                        _uiState.update {
+                            it.copy(
+                                isFetching = false,
+                                message = error.message ?: "获取 Cookie 失败。",
+                            )
+                        }
                     }
-                }
+            } finally {
+                _uiState.update { it.copy(isFetching = false) }
+            }
         }
     }
 
     private suspend fun fetchCookieFromServer(): String = withContext(Dispatchers.IO) {
-        val json = SiteApi.requestJson(getApplication(), "${ApiConfig.BASE_URL}/api/auth115/cookie")
+        val baseUrl = AppSettings.getApiBaseUrl(getApplication())
+        val json = SiteApi.requestJson(getApplication(), "$baseUrl/api/auth115/cookie")
         if (!json.optBoolean("success")) {
             throw IllegalStateException(
                 json.optString("message").ifBlank { "获取 Cookie 失败。" }

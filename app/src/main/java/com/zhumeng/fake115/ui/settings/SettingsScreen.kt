@@ -21,10 +21,14 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -42,14 +46,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zhumeng.fake115.data.ApiConfig
+import com.zhumeng.fake115.data.NetDiskRepository
 import com.zhumeng.fake115.ui.theme.AppTheme
 
 private enum class SettingsPage {
     List,
     Cookie,
+    Advanced,
 }
 
 @Composable
@@ -67,6 +75,7 @@ fun SettingsScreen(
             when (page) {
                 SettingsPage.List -> "设置"
                 SettingsPage.Cookie -> "115 Cookie"
+                SettingsPage.Advanced -> "服务与目录配置"
             }
         )
         onCanNavigateBackChanged(page != SettingsPage.List)
@@ -87,8 +96,13 @@ fun SettingsScreen(
             contentPadding = contentPadding,
             viewModel = viewModel,
             onOpenCookie = { page = SettingsPage.Cookie },
+            onOpenAdvanced = { page = SettingsPage.Advanced },
         )
         SettingsPage.Cookie -> CookieSettingsPage(
+            contentPadding = contentPadding,
+            viewModel = viewModel,
+        )
+        SettingsPage.Advanced -> AdvancedSettingsPage(
             contentPadding = contentPadding,
             viewModel = viewModel,
         )
@@ -100,6 +114,7 @@ private fun SettingsListPage(
     contentPadding: PaddingValues,
     viewModel: SettingsViewModel,
     onOpenCookie: () -> Unit,
+    onOpenAdvanced: () -> Unit,
 ) {
     val colors = AppTheme.colors
     val uiState by viewModel.uiState.collectAsState()
@@ -110,6 +125,7 @@ private fun SettingsListPage(
             .fillMaxSize()
             .background(colors.appBackground)
             .padding(contentPadding)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -117,10 +133,13 @@ private fun SettingsListPage(
         SettingsRow(
             icon = Icons.Rounded.AccountCircle,
             title = siteUser?.username ?: "网站账号",
-            subtitle = "已登录 ${ApiConfig.BASE_URL.removePrefix("https://")}",
+            subtitle = "已登录 ${uiState.savedApiBaseUrl.removePrefix("https://").removePrefix("http://")}",
             trailing = {
-                TextButton(onClick = viewModel::logout) {
-                    Text("退出登录")
+                TextButton(
+                    onClick = viewModel::logout,
+                    enabled = !uiState.isLoggingOut,
+                ) {
+                    Text(if (uiState.isLoggingOut) "退出中..." else "退出登录")
                 }
             },
         )
@@ -150,11 +169,24 @@ private fun SettingsListPage(
                 )
             },
         )
+        SettingsRow(
+            icon = Icons.Rounded.Tune,
+            title = "服务与目录配置",
+            subtitle = "自定义服务端地址与分类目标目录 CID",
+            onClick = onOpenAdvanced,
+            trailing = {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowRight,
+                    contentDescription = "进入",
+                    tint = colors.textTertiary,
+                )
+            },
+        )
     }
 }
 
 @Composable
-private fun CookieSettingsPage(
+private fun AdvancedSettingsPage(
     contentPadding: PaddingValues,
     viewModel: SettingsViewModel,
 ) {
@@ -181,13 +213,115 @@ private fun CookieSettingsPage(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Cookie 内容",
+                    text = "服务与目录配置",
                     color = colors.textPrimary,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+                OutlinedTextField(
+                    value = uiState.apiBaseUrlInput,
+                    onValueChange = viewModel::onApiBaseUrlChanged,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("服务端地址") },
+                    placeholder = { Text(ApiConfig.BASE_URL) },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                    ),
+                )
+                OutlinedTextField(
+                    value = uiState.classifiedTargetCidInput,
+                    onValueChange = viewModel::onClassifiedTargetCidChanged,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("分类目标目录 CID") },
+                    placeholder = { Text(NetDiskRepository.CLASSIFIED_TARGET_CID) },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                    ),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TextButton(
+                        onClick = viewModel::resetAdvancedSettings,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("恢复默认")
+                    }
+                    Button(
+                        shape = MaterialTheme.shapes.small,
+                        onClick = viewModel::saveAdvancedSettings,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("保存")
+                    }
+                }
+                uiState.advancedMessage?.let { message ->
+                    Text(
+                        text = message,
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CookieSettingsPage(
+    contentPadding: PaddingValues,
+    viewModel: SettingsViewModel,
+) {
+    val colors = AppTheme.colors
+    val uiState by viewModel.uiState.collectAsState()
+    var cookieVisible by rememberSaveable { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.appBackground)
+            .padding(contentPadding)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.borderSubtle),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Cookie 内容",
+                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    IconButton(onClick = { cookieVisible = !cookieVisible }) {
+                        Icon(
+                            imageVector = if (cookieVisible) {
+                                Icons.Rounded.VisibilityOff
+                            } else {
+                                Icons.Rounded.Visibility
+                            },
+                            contentDescription = if (cookieVisible) "隐藏 Cookie" else "显示 Cookie",
+                            tint = colors.textSecondary,
+                        )
+                    }
+                }
                 Text(
-                    text = "可以手动输入，也可以从服务端获取后保存到本地。",
+                    text = "可以手动输入，也可以从服务端获取后保存到本地；默认遮罩显示以防旁窥。",
                     color = colors.textTertiary,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -199,6 +333,11 @@ private fun CookieSettingsPage(
                     maxLines = 10,
                     label = { Text("Cookie") },
                     placeholder = { Text("UID=...; CID=...; SEID=...") },
+                    visualTransformation = if (cookieVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
                     ),
@@ -210,7 +349,7 @@ private fun CookieSettingsPage(
                     Button(
                         shape = MaterialTheme.shapes.small,
                         onClick = viewModel::fetchCookie,
-                        enabled = !uiState.isFetching,
+                        enabled = !uiState.isFetching && !uiState.isSavingCookie,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(if (uiState.isFetching) "获取中..." else "获取")
@@ -218,10 +357,10 @@ private fun CookieSettingsPage(
                     Button(
                         shape = MaterialTheme.shapes.small,
                         onClick = viewModel::saveCookie,
-                        enabled = !uiState.isFetching,
+                        enabled = !uiState.isFetching && !uiState.isSavingCookie,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("保存")
+                        Text(if (uiState.isSavingCookie) "保存中..." else "保存")
                     }
                 }
                 Text(

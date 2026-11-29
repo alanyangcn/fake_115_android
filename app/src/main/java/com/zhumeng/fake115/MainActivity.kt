@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.material.icons.Icons
@@ -47,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,12 +59,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zhumeng.fake115.data.AppSettings
 import com.zhumeng.fake115.data.SiteSession
+import com.zhumeng.fake115.data.SiteUser
 import com.zhumeng.fake115.data.model.LibraryMovie
 import com.zhumeng.fake115.ui.actress.ActressScreen
 import com.zhumeng.fake115.ui.actress.ActressViewModel
@@ -70,6 +75,9 @@ import com.zhumeng.fake115.ui.home.LibraryScreen
 import com.zhumeng.fake115.ui.home.LibraryDetailFilterType
 import com.zhumeng.fake115.ui.home.LibraryViewModel
 import com.zhumeng.fake115.ui.login.LoginScreen
+import com.zhumeng.fake115.ui.netdisk.DriveManagementViewModel
+import com.zhumeng.fake115.ui.netdisk.DriveMoreButton
+import com.zhumeng.fake115.ui.netdisk.DrivePanelViewModel
 import com.zhumeng.fake115.ui.netdisk.NetDiskScreen
 import com.zhumeng.fake115.ui.netdisk.NetDiskViewModel
 import com.zhumeng.fake115.ui.settings.SettingsScreen
@@ -104,11 +112,38 @@ class MainActivity : ComponentActivity() {
         setContent {
             Fake115Theme {
                 val siteUser by remember { SiteSession.userFlow(applicationContext) }.collectAsState()
+                val apiBaseUrl by remember { AppSettings.apiBaseUrlFlow(applicationContext) }.collectAsState()
+                val libraryViewModel: LibraryViewModel = viewModel()
+                val actressViewModel: ActressViewModel = viewModel()
+                val netDiskViewModel: NetDiskViewModel = viewModel()
+                val driveManager: DriveManagementViewModel = viewModel()
+                val drivePanelViewModel: DrivePanelViewModel = viewModel()
+                var lastSessionKey by remember { mutableStateOf<Pair<SiteUser?, String>?>(null) }
+
+                LaunchedEffect(siteUser, apiBaseUrl) {
+                    val currentKey = siteUser to apiBaseUrl
+                    val previousKey = lastSessionKey
+                    lastSessionKey = currentKey
+                    if (siteUser == null || (previousKey != null && previousKey != currentKey)) {
+                        libraryViewModel.reset()
+                        actressViewModel.reset()
+                        netDiskViewModel.reset()
+                        driveManager.reset()
+                        drivePanelViewModel.reset()
+                    }
+                }
+
                 if (siteUser == null) {
                     LoginScreen(viewModel = viewModel())
                     return@Fake115Theme
                 }
                 MainScreen(
+                    siteUser = siteUser,
+                    apiBaseUrl = apiBaseUrl,
+                    libraryViewModel = libraryViewModel,
+                    actressViewModel = actressViewModel,
+                    netDiskViewModel = netDiskViewModel,
+                    driveManager = driveManager,
                     targetNetDiskCid = targetNetDiskCid.value,
                     targetLibraryFilter = targetLibraryFilter.value,
                     onNetDiskTargetConsumed = { targetNetDiskCid.value = null },
@@ -205,6 +240,12 @@ private const val KEY_SELECTED_TAB = "selected_tab"
 
 @Composable
 private fun MainScreen(
+    siteUser: SiteUser?,
+    apiBaseUrl: String,
+    libraryViewModel: LibraryViewModel,
+    actressViewModel: ActressViewModel,
+    netDiskViewModel: NetDiskViewModel,
+    driveManager: DriveManagementViewModel,
     targetNetDiskCid: String?,
     targetLibraryFilter: LibraryFilterTarget?,
     onNetDiskTargetConsumed: () -> Unit,
@@ -224,9 +265,6 @@ private fun MainScreen(
             } ?: MainTab.NetDisk
         )
     }
-    val libraryViewModel: LibraryViewModel = viewModel()
-    val actressViewModel: ActressViewModel = viewModel()
-    val netDiskViewModel: NetDiskViewModel = viewModel()
     val settingsViewModel: SettingsViewModel = viewModel()
     val uiState by libraryViewModel.uiState.collectAsState()
     val actressState by actressViewModel.uiState.collectAsState()
@@ -234,7 +272,16 @@ private fun MainScreen(
     val actressGridState = rememberLazyStaggeredGridState()
     var settingsTitle by rememberSaveable { mutableStateOf(TAB_SETTINGS) }
     var settingsCanNavigateBack by rememberSaveable { mutableStateOf(false) }
-    var settingsBackRequestToken by rememberSaveable { mutableStateOf(0) }
+    var settingsBackRequestToken by rememberSaveable { mutableIntStateOf(0) }
+
+    LaunchedEffect(selectedTab, siteUser, apiBaseUrl) {
+        when (selectedTab) {
+            MainTab.Home -> libraryViewModel.ensureLoaded()
+            MainTab.Actress -> actressViewModel.ensureLoaded()
+            MainTab.NetDisk -> netDiskViewModel.ensureLoaded()
+            MainTab.Settings -> Unit
+        }
+    }
 
     LaunchedEffect(targetNetDiskCid) {
         val cid = targetNetDiskCid ?: return@LaunchedEffect
@@ -260,16 +307,20 @@ private fun MainScreen(
                 MainTab.Home -> HomeSearchBar(
                     value = uiState.searchInput,
                     onValueChange = libraryViewModel::onSearchInputChanged,
+                    onSearch = libraryViewModel::submitSearch,
                 )
                 MainTab.Actress -> HomeSearchBar(
                     value = actressState.searchInput,
                     onValueChange = actressViewModel::onSearchInputChanged,
+                    onSearch = actressViewModel::submitSearch,
                     placeholder = PLACEHOLDER_ACTRESS,
                 )
                 MainTab.NetDisk -> HomeSearchBar(
                     value = netDiskState.searchInput,
                     onValueChange = netDiskViewModel::onSearchInputChanged,
+                    onSearch = netDiskViewModel::submitSearch,
                     placeholder = PLACEHOLDER_NET_DISK,
+                    trailing = { DriveMoreButton(netDiskState, netDiskViewModel, driveManager) },
                 )
                 MainTab.Settings -> SimpleTopBar(
                     title = settingsTitle,
@@ -425,19 +476,23 @@ private fun RowScope.MainNavigationItem(
 private fun HomeSearchBar(
     value: String,
     onValueChange: (String) -> Unit,
+    onSearch: (() -> Unit)? = null,
     placeholder: String = PLACEHOLDER_MOVIE,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = AppTheme.colors
-    Box(
+    val focusManager = LocalFocusManager.current
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.topBar)
             .windowInsetsPadding(WindowInsets.statusBars)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(start = 12.dp, end = if (trailing != null) 4.dp else 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .height(40.dp),
             shape = RoundedCornerShape(16.dp),
             color = colors.surfaceVariant,
@@ -451,6 +506,12 @@ private fun HomeSearchBar(
                     color = colors.textPrimary,
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        focusManager.clearFocus()
+                        onSearch?.invoke()
+                    },
+                ),
                 cursorBrush = SolidColor(colors.textPrimary),
                 decorationBox = { innerTextField ->
                     Row(
@@ -482,6 +543,7 @@ private fun HomeSearchBar(
                 },
             )
         }
+        trailing?.invoke()
     }
 }
 
