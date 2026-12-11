@@ -129,6 +129,7 @@ private fun SettingsListPage(
             .padding(horizontal = 14.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        com.zhumeng.fake115.update.UpdateCheckButton()
         SettingsSectionLabel(text = "账号")
         SettingsRow(
             icon = Icons.Rounded.AccountCircle,

@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
         targetLibraryFilter.value = intent.readLibraryFilterTarget()
         setContent {
             Fake115Theme {
+                com.zhumeng.fake115.update.UpdateDialog()
                 val siteUser by remember { SiteSession.userFlow(applicationContext) }.collectAsState()
                 val apiBaseUrl by remember { AppSettings.apiBaseUrlFlow(applicationContext) }.collectAsState()
                 val libraryViewModel: LibraryViewModel = viewModel()

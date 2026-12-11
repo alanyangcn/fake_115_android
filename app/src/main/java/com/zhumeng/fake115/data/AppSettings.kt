@@ -88,7 +88,9 @@ object AppSettings {
 
     internal fun normalizeBaseUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return ApiConfig.BASE_URL
+        if (trimmed.isEmpty() || trimmed.equals("https://115.529528.xyz", ignoreCase = true)) {
+            return ApiConfig.BASE_URL
+        }
         require(trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
             "服务地址必须以 https:// 或 http:// 开头"
         }

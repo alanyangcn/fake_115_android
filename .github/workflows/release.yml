@@ -1,0 +1,68 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+# Serialize releases so an older build cannot race a newer upload.
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/release-version.py "$RELEASE_TAG" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-36.1' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run tests
+        run: |
+          bash gradlew :app:testDebugUnitTest --no-daemon
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Load single release configuration
+        env:
+          RELEASE_CONFIG: ${{ secrets.RELEASE_CONFIG }}
+        run: python3 scripts/release_config.py
+      - name: Build signed release
+        run: |
+          bash gradlew :app:assembleRelease --no-daemon \
+            -PrequireReleaseSigning=true \
+            -PreleaseVersionCode="$VERSION_CODE" \
+            -PreleaseVersionName="$VERSION_NAME"
+      - name: Verify APK signature and version
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          actual_code=$(sed -n '1p' "$RUNNER_TEMP/apk-badging.txt")
+          [[ "$actual_code" == *"versionCode='$VERSION_CODE'"* ]]
+      - name: Publish APK to backend
+        env:
+          RELEASE_CONFIG: ${{ secrets.RELEASE_CONFIG }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python3 scripts/publish_release.py "$RELEASE_TAG" app/build/outputs/apk/release/app-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fake115-${{ github.ref_name }}
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+      - name: Remove signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fake115-release.jks"

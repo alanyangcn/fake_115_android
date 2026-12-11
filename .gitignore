@@ -25,3 +25,10 @@ captures/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local release credentials and Python cache
+*.jks
+*.keystore
+release-config*.json
+__pycache__/
+*.pyc

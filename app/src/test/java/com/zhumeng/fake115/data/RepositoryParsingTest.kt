@@ -206,12 +206,13 @@ class RepositoryParsingTest {
 
     @Test
     fun sensitiveApiUrlAndBaseUrlNormalizationWorkAsExpected() {
-        assertTrue(isSensitiveApiUrl("https://115.529528.xyz/api/auth/login"))
-        assertTrue(isSensitiveApiUrl("https://115.529528.xyz/api/auth115/cookie"))
+        assertTrue(isSensitiveApiUrl("${ApiConfig.BASE_URL}/api/auth/login"))
+        assertTrue(isSensitiveApiUrl("${ApiConfig.BASE_URL}/api/auth115/cookie"))
         assertTrue(isSensitiveApiUrl("https://115.com/api/video/m3u8/abc.m3u8"))
-        assertFalse(isSensitiveApiUrl("https://115.529528.xyz/api/videos/library"))
+        assertFalse(isSensitiveApiUrl("${ApiConfig.BASE_URL}/api/videos/library"))
 
         assertEquals(ApiConfig.BASE_URL, AppSettings.normalizeBaseUrl("   "))
+        assertEquals("https://lucky.ohh.qzz.io", AppSettings.normalizeBaseUrl("https://115.529528.xyz/"))
         assertEquals("https://example.com", AppSettings.normalizeBaseUrl(" https://example.com/// "))
         assertThrows(IllegalArgumentException::class.java) {
             AppSettings.normalizeBaseUrl("ftp://example.com")
