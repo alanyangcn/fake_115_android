@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
@@ -50,9 +51,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.zhumeng.fake115.BuildConfig
 import com.zhumeng.fake115.data.ApiConfig
 import com.zhumeng.fake115.data.NetDiskRepository
 import com.zhumeng.fake115.ui.theme.AppTheme
+import com.zhumeng.fake115.update.UpdateCheckButton
 
 private enum class SettingsPage {
     List,
@@ -129,7 +132,6 @@ private fun SettingsListPage(
             .padding(horizontal = 14.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        com.zhumeng.fake115.update.UpdateCheckButton()
         SettingsSectionLabel(text = "账号")
         SettingsRow(
             icon = Icons.Rounded.AccountCircle,
@@ -182,6 +184,14 @@ private fun SettingsListPage(
                     tint = colors.textTertiary,
                 )
             },
+        )
+
+        SettingsSectionLabel(text = "关于")
+        SettingsRow(
+            icon = Icons.Rounded.Info,
+            title = "应用版本",
+            subtitle = BuildConfig.VERSION_NAME,
+            trailing = { UpdateCheckButton() },
         )
     }
 }

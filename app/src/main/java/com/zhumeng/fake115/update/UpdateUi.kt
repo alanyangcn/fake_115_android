@@ -25,7 +25,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.zhumeng.fake115.BuildConfig
 
 @Composable
 fun UpdateDialog(model: UpdateViewModel = viewModel()) {
@@ -95,6 +94,6 @@ fun UpdateDialog(model: UpdateViewModel = viewModel()) {
 fun UpdateCheckButton(model: UpdateViewModel = viewModel()) {
     val state by model.state.collectAsState()
     TextButton(enabled = !state.checking && !state.downloading, onClick = { model.check() }) {
-        Text(if (state.checking) "正在检查…" else "检查更新 · ${BuildConfig.VERSION_NAME}")
+        Text(if (state.checking) "正在检查…" else "检查更新")
     }
 }
