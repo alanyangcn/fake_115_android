@@ -27,6 +27,7 @@ data class SettingsUiState(
     val isLoggingOut: Boolean = false,
     val message: String? = null,
     val hasSavedCookie: Boolean = false,
+    val pendingCookieSave: Boolean = false,
     val quickManagementEnabled: Boolean = false,
     val apiBaseUrlInput: String = ApiConfig.BASE_URL,
     val savedApiBaseUrl: String = ApiConfig.BASE_URL,
@@ -73,6 +74,7 @@ class SettingsViewModel(
         _uiState.update {
             it.copy(
                 cookieInput = value,
+                pendingCookieSave = true,
                 message = null,
             )
         }
@@ -94,6 +96,7 @@ class SettingsViewModel(
                         it.copy(
                             cookieInput = cookie,
                             hasSavedCookie = cookie.isNotBlank(),
+                            pendingCookieSave = false,
                             isSavingCookie = false,
                             message = if (cookie.isBlank()) {
                                 "Cookie 已清空。"
@@ -200,13 +203,19 @@ class SettingsViewModel(
         fetchCookieJob?.cancel()
         fetchCookieJob = viewModelScope.launch {
             try {
-                suspendRunCatching { fetchCookieFromServer() }
+                suspendRunCatching {
+                    val cookie = fetchCookieFromServer()
+                    withContext(Dispatchers.IO) {
+                        CookieStore.saveCookie(getApplication(), cookie)
+                    }
+                    cookie
+                }
                     .onSuccess { cookie ->
                         _uiState.update {
-                            it.copy(
-                                cookieInput = cookie,
+                            it.copyFromSavedCookie(cookie).copy(
                                 isFetching = false,
-                                message = "已成功获取 Cookie，请点击保存。",
+                                pendingCookieSave = false,
+                                message = "已获取并保存 Cookie。",
                             )
                         }
                     }
@@ -236,8 +245,7 @@ class SettingsViewModel(
             throw IllegalStateException("服务端还没有配置 Cookie。")
         }
 
-        json.optString("cookie")
-            .trim()
+        (json.opt("cookie") as? String).orEmpty().trim()
             .ifBlank { throw IllegalStateException("返回的 Cookie 为空。") }
     }
 

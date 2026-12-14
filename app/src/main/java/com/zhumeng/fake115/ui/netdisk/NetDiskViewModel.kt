@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zhumeng.fake115.data.AppSettings
+import com.zhumeng.fake115.data.CookieStore
 import com.zhumeng.fake115.data.NetDiskRepository
 import com.zhumeng.fake115.data.suspendRunCatching
 import com.zhumeng.fake115.data.model.FavoriteFilterMode
@@ -114,6 +115,7 @@ class NetDiskViewModel(
 ) : AndroidViewModel(application) {
     private val repository = NetDiskRepository(application)
     private var hasInitialized = false
+    private var loadedCookieVersion = CookieStore.changes.value
     private var requestGeneration = 0
     private var loadJob: Job? = null
     private var searchJob: Job? = null
@@ -151,6 +153,14 @@ class NetDiskViewModel(
     }
 
     private fun observeRepositoryEvents() {
+        viewModelScope.launch {
+            CookieStore.changes.collect { version ->
+                if (hasInitialized && version != loadedCookieVersion) {
+                    hasInitialized = false
+                    ensureLoaded()
+                }
+            }
+        }
         viewModelScope.launch {
             NetDiskRepository.starredFileEvents.collect { event ->
                 updateFileStarLocally(event.fileId, event.isStarred)
@@ -670,6 +680,7 @@ class NetDiskViewModel(
         onlyVideos: Boolean,
     ) {
         hasInitialized = true
+        loadedCookieVersion = CookieStore.changes.value
         searchJob?.cancel()
         searchJob = null
         loadJob?.cancel()

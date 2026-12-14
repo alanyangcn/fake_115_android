@@ -23,13 +23,10 @@ import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -47,8 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zhumeng.fake115.BuildConfig
@@ -287,7 +282,6 @@ private fun CookieSettingsPage(
 ) {
     val colors = AppTheme.colors
     val uiState by viewModel.uiState.collectAsState()
-    var cookieVisible by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -308,47 +302,20 @@ private fun CookieSettingsPage(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Cookie 内容",
-                        color = colors.textPrimary,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    IconButton(onClick = { cookieVisible = !cookieVisible }) {
-                        Icon(
-                            imageVector = if (cookieVisible) {
-                                Icons.Rounded.VisibilityOff
-                            } else {
-                                Icons.Rounded.Visibility
-                            },
-                            contentDescription = if (cookieVisible) "隐藏 Cookie" else "显示 Cookie",
-                            tint = colors.textSecondary,
-                        )
-                    }
-                }
                 Text(
-                    text = "可以手动输入，也可以从服务端获取后保存到本地；默认遮罩显示以防旁窥。",
+                    text = "从服务端获取后自动保存，手动修改后请点击保存。",
                     color = colors.textTertiary,
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
                     value = uiState.cookieInput,
                     onValueChange = viewModel::onCookieChanged,
+                    enabled = !uiState.isFetching && !uiState.isSavingCookie,
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 6,
                     maxLines = 10,
                     label = { Text("Cookie") },
                     placeholder = { Text("UID=...; CID=...; SEID=...") },
-                    visualTransformation = if (cookieVisible) {
-                        VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
                     ),
@@ -363,7 +330,7 @@ private fun CookieSettingsPage(
                         enabled = !uiState.isFetching && !uiState.isSavingCookie,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (uiState.isFetching) "获取中..." else "获取")
+                        Text(if (uiState.isFetching) "获取中..." else "获取并保存")
                     }
                     Button(
                         shape = MaterialTheme.shapes.small,
@@ -375,7 +342,9 @@ private fun CookieSettingsPage(
                     }
                 }
                 Text(
-                    text = if (uiState.hasSavedCookie) {
+                    text = if (uiState.pendingCookieSave) {
+                        "尚未生效，请点击保存。"
+                    } else if (uiState.hasSavedCookie) {
                         "当前已保存本地 Cookie。"
                     } else {
                         "当前还未保存本地 Cookie。"
