@@ -962,10 +962,10 @@ private suspend fun LazyListState.loadMoreWhenNeeded(
     onLoadMore: () -> Unit,
 ) {
     snapshotFlow {
-        layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        if (isScrollInProgress) layoutInfo.visibleItemsInfo.lastOrNull()?.index else null
     }.distinctUntilChanged().collect { lastVisible ->
         val triggerIndex = itemCount - 6
-        if (hasMore && !isLoadingMore && itemCount > 0 && lastVisible >= triggerIndex) {
+        if (hasMore && !isLoadingMore && itemCount > 0 && lastVisible != null && lastVisible >= triggerIndex) {
             onLoadMore()
         }
     }
@@ -978,10 +978,10 @@ private suspend fun LazyStaggeredGridState.loadMoreWhenNeeded(
     onLoadMore: () -> Unit,
 ) {
     snapshotFlow {
-        layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: 0
+        if (isScrollInProgress) layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } else null
     }.distinctUntilChanged().collect { lastVisible ->
         val triggerIndex = itemCount - 8
-        if (hasMore && !isLoadingMore && itemCount > 0 && lastVisible >= triggerIndex) {
+        if (hasMore && !isLoadingMore && itemCount > 0 && lastVisible != null && lastVisible >= triggerIndex) {
             onLoadMore()
         }
     }

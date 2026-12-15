@@ -291,7 +291,7 @@ internal fun PlayerTopOverlay(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (showPlaylistButton) {
                 PlayerOverlayIconButton(
@@ -780,7 +780,7 @@ internal fun VideoSeekBar(
 
     Box(
         modifier = modifier
-            .height(16.dp)
+            .height(48.dp)
             .onSizeChanged { trackSize = it }
             .pointerInput(durationMs, trackSize) {
                 detectTapGestures { offset ->

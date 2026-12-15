@@ -274,10 +274,6 @@ class NetDiskViewModel(
             )
         }
         saveFilters()
-        if (_uiState.value.favoriteFilter == FavoriteFilterMode.Favorite) {
-            _uiState.update { it.copy(currentCid = "0") }
-        }
-        reloadFromFirstPage(_uiState.value.onlyVideos)
     }
 
     fun onSearchInputChanged(value: String) {
@@ -603,7 +599,6 @@ class NetDiskViewModel(
                         NetDiskQuery(
                             cid = start.currentCid,
                             search = start.searchInput.trim(), searchAll = start.searchAll, label = start.labelFilter,
-                            star = if (start.favoriteFilter == FavoriteFilterMode.Favorite) "1" else "",
                             type = start.category,
                             limit = pageLimit,
                             offset = nextOffset,
@@ -707,7 +702,6 @@ class NetDiskViewModel(
                     NetDiskQuery(
                         cid = cid,
                         search = current.searchInput.trim(), searchAll = current.searchAll, label = current.labelFilter,
-                        star = if (current.favoriteFilter == FavoriteFilterMode.Favorite) "1" else "",
                         type = current.category,
                         limit = current.limit,
                         offset = offset,
