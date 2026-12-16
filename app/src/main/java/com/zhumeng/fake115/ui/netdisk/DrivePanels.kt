@@ -8,7 +8,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -92,7 +91,10 @@ class DrivePanelViewModel(application: Application) : AndroidViewModel(applicati
     }
     fun toggle(id: String) { if (!busy) selected = if (id in selected) selected - id else selected + id }
     fun selectPage() { if (!busy) selected = if (items.all { it.optString("id") in selected }) emptySet() else items.map { it.optString("id") }.filter { it.isNotBlank() }.toSet() }
-    fun refresh() { loadJob = viewModelScope.launch { load() } }
+    fun refresh() {
+        message = ""
+        loadJob = viewModelScope.launch { load() }
+    }
     private suspend fun load() {
         val resource = panel ?: return
         val requestPage = page
@@ -110,6 +112,10 @@ class DrivePanelViewModel(application: Application) : AndroidViewModel(applicati
                 selected = selected.intersect(items.map { it.optString("id") }.toSet())
                 total = if (resource == "labels") data?.optInt("total") ?: 0 else raw.optInt("count")
                 pages = if (resource == "offline") raw.optInt("page_count", 1).coerceAtLeast(1) else ((total + 29) / 30).coerceAtLeast(1)
+                if (resource == "recycle" && page > pages) {
+                    page = pages
+                    if (total > 0) loadJob = viewModelScope.launch { load() }
+                }
                 if (resource == "storage") {
                     val capacity = raw.optJSONObject("1")
                     require(capacity != null && capacity.optDouble("total", -1.0) >= 0 && capacity.optDouble("used", -1.0) >= 0) { "无法读取容量信息。" }
@@ -141,8 +147,9 @@ class DrivePanelViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
     fun deleteLabel(id: String) = mutate { api.execute("labelDelete", mapOf("id" to id)); changed++; message = "标签已删除。" }
-    fun recycle(action: String, password: String = "", clear: Boolean = false) {
-        val ids = selected.toList()
+    fun recycle(action: String, password: String = "", clear: Boolean = false, restoreId: String? = null) {
+        if (loading || panel != "recycle") return
+        val ids = if (restoreId != null && action == "restore") listOf(restoreId) else selected.toList()
         if (!clear && ids.isEmpty()) return
         mutate {
             if (clear) { api.execute("clean", mapOf("password" to password, "confirmation" to "清空回收站")); selected = emptySet(); changed++; message = "回收站已清空。" }
@@ -199,11 +206,9 @@ fun DrivePanels(panel: String?, currentCid: String, onDismiss: () -> Unit, onLab
     val colors = AppTheme.colors
     var confirmation by remember { mutableStateOf<String?>(null) }
     var confirmationId by remember { mutableStateOf("") }
-    var typed by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
     val changedCallback by rememberUpdatedState(onChanged)
     var lastHandledChangeVersion by rememberSaveable { mutableIntStateOf(vm.changed) }
-    LaunchedEffect(panel) { vm.open(panel, currentCid); confirmation = null; password = ""; typed = "" }
+    LaunchedEffect(panel) { vm.open(panel, currentCid); confirmation = null }
     LaunchedEffect(vm.changed) {
         if (vm.changed > lastHandledChangeVersion) {
             lastHandledChangeVersion = vm.changed
@@ -221,7 +226,7 @@ fun DrivePanels(panel: String?, currentCid: String, onDismiss: () -> Unit, onLab
     Dialog(onDismissRequest = { if (!vm.busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !vm.busy, dismissOnClickOutside = !vm.busy)) {
         Surface(modifier = Modifier.fillMaxWidth().fillMaxHeight(.92f).padding(12.dp), color = colors.appBackground, contentColor = colors.textPrimary, shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(16.dp)) {
-                Text(when (panel) { "labels" -> "标签管理"; "recycle" -> "回收站"; "offline" -> "云下载"; else -> "存储容量" }, style = MaterialTheme.typography.titleLarge)
+                Text(when (panel) { "labels" -> "标签管理"; "offline" -> "云下载"; else -> "存储容量" }, style = MaterialTheme.typography.titleLarge)
                 if (vm.busy || vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (vm.message.isNotBlank()) Text(vm.message, modifier = Modifier.padding(vertical = 8.dp), color = colors.accentText)
@@ -238,15 +243,6 @@ fun DrivePanels(panel: String?, currentCid: String, onDismiss: () -> Unit, onLab
                                     TextButton(onClick = { vm.labelId = item.optString("id"); vm.labelName = item.optString("name"); vm.labelColor = item.optString("color") }, enabled = !vm.busy) { Text("编辑") }
                                     TextButton(onClick = { confirmationId = item.optString("id"); confirmation = "删除标签" }, enabled = !vm.busy) { Text("删除") }
                                 }
-                                HorizontalDivider()
-                            }
-                        }
-                        "recycle" -> {
-                            Text("已选 ${vm.selected.size} 项；翻页会清空选择。")
-                            Row { TextButton(onClick = vm::selectPage, enabled = !vm.busy && vm.items.isNotEmpty()) { Text("当前页全选/取消") }; TextButton(onClick = { vm.recycle("restore") }, enabled = !vm.busy && vm.selected.isNotEmpty()) { Text("还原") } }
-                            Row { TextButton(onClick = { typed = ""; password = ""; confirmation = "永久删除" }, enabled = !vm.busy && vm.selected.isNotEmpty()) { Text("永久删除所选") }; TextButton(onClick = { typed = ""; password = ""; confirmation = "清空回收站" }, enabled = !vm.busy) { Text("清空回收站") } }
-                            vm.items.forEach { item ->
-                                Row { Checkbox(item.optString("id") in vm.selected, { vm.toggle(item.optString("id")) }, enabled = !vm.busy); Column(Modifier.weight(1f)) { Text(item.optString("file_name")); Text("${drivePanelBytes(item.optDouble("file_size"))} · ${item.optString("dtime")}", color = colors.textTertiary); Text(item.optString("parent_name"), color = colors.textTertiary) } }
                                 HorizontalDivider()
                             }
                         }
@@ -288,26 +284,23 @@ fun DrivePanels(panel: String?, currentCid: String, onDismiss: () -> Unit, onLab
         }
     }
     confirmation?.let { action ->
-        val destructive = action == "永久删除" || action == "清空回收站"
-        AlertDialog(onDismissRequest = { confirmation = null; password = "" }, containerColor = colors.elevatedSurface,
-            title = { Text(action) }, text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(when (action) { "永久删除" -> "永久删除所选 ${vm.selected.size} 项，无法撤销。"; "清空回收站" -> "永久删除回收站全部内容，包含其他页面，无法撤销。"; "移除云任务" -> "仅移除此云任务，保留已下载文件。"; else -> "删除此标签？" })
-                    if (destructive) {
-                        OutlinedTextField(typed, { typed = it }, label = { Text("输入“$action”确认") })
-                        OutlinedTextField(password, { password = it.take(128) }, label = { Text("安全密码（如已设置）") }, visualTransformation = PasswordVisualTransformation())
-                    }
-                }
-            }, confirmButton = {
-                TextButton(enabled = !destructive || typed == action, onClick = {
-                    when (action) { "永久删除" -> vm.recycle("clean", password); "清空回收站" -> vm.recycle("clean", password, clear = true); "移除云任务" -> vm.removeOffline(confirmationId); else -> vm.deleteLabel(confirmationId) }
-                    confirmation = null; password = ""; typed = ""
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            containerColor = colors.elevatedSurface,
+            title = { Text(action) },
+            text = { Text(if (action == "移除云任务") "仅移除此云任务，保留已下载文件。" else "删除此标签？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (action == "移除云任务") vm.removeOffline(confirmationId) else vm.deleteLabel(confirmationId)
+                    confirmation = null
                 }) { Text("确认") }
-            }, dismissButton = { TextButton(onClick = { confirmation = null; password = "" }) { Text("取消") } })
+            },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("取消") } }
+        )
     }
 }
 
-private fun drivePanelBytes(bytes: Double): String {
+internal fun drivePanelBytes(bytes: Double): String {
     if (!bytes.isFinite() || bytes <= 0) return "0 B"
     val units = arrayOf("B", "KB", "MB", "GB", "TB", "PB")
     var value = bytes; var unit = 0

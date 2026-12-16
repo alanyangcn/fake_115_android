@@ -1,6 +1,10 @@
 package com.zhumeng.fake115.ui.netdisk
 
+import android.app.Activity
+import android.content.Intent
 import android.text.Html
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +34,10 @@ private const val PANEL_NEW_FOLDER = "newFolder"
 fun DriveMoreButton(files: NetDiskUiState, viewModel: NetDiskViewModel, manager: DriveManagementViewModel) {
     val state by manager.state.collectAsState()
     var menu by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val recycleBin = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) viewModel.refresh()
+    }
     val colors = AppTheme.colors
     Box {
         IconButton(enabled = !state.busy, onClick = { menu = true }) {
@@ -38,7 +46,11 @@ fun DriveMoreButton(files: NetDiskUiState, viewModel: NetDiskViewModel, manager:
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("新建文件夹") }, onClick = { menu = false; manager.openPanel(PANEL_NEW_FOLDER) })
             listOf("labels" to "文件标签", "recycle" to "回收站", "offline" to "云下载", "storage" to "容量").forEach { (key, name) ->
-                DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; manager.openPanel(key) })
+                DropdownMenuItem(text = { Text(name) }, onClick = {
+                    menu = false
+                    if (key == "recycle") recycleBin.launch(Intent(context, RecycleBinActivity::class.java))
+                    else manager.openPanel(key)
+                })
             }
             DropdownMenuItem(text = { Text("加载全部") }, enabled = !files.isLoadingAll, onClick = { menu = false; viewModel.loadAllFiles() })
         }

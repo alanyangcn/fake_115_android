@@ -25,6 +25,10 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
         </provider>
         <activity
+            android:name=".ui.netdisk.RecycleBinActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Fake115" />
+        <activity
             android:name=".NetDiskDetailActivity"
             android:configChanges="keyboardHidden|orientation|screenLayout|screenSize"
             android:exported="false"

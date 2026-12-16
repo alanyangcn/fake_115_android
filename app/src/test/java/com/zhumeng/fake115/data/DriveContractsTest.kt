@@ -34,6 +34,14 @@ class DriveContractsTest {
     @Test fun noteEscapesMarkupWithoutEscapingLineBreaks() {
         assertEquals(mapOf("fid" to "123", "file_desc" to "&lt;b&gt;&amp;<br>next"), DriveContracts.validate("note", mapOf("fid" to "123", "file_desc" to "<b>&\nnext")))
     }
+    @Test fun recycleRestoreAndClearUseDistinctPayloads() {
+        val selected = mapOf("rid[0]" to "3453630900415081379")
+        assertEquals(selected, DriveContracts.validate("restore", selected))
+        assertThrows(IllegalArgumentException::class.java) { DriveContracts.validate("restore", emptyMap()) }
+        val clear = mapOf("confirmation" to "清空回收站", "password" to "")
+        assertEquals(mapOf("password" to ""), DriveContracts.validate("clean", clear))
+        assertThrows(IllegalArgumentException::class.java) { DriveContracts.validate("clean", clear + selected) }
+    }
     @Test fun permanentDeleteNeedsExactConfirmationAndNeverForwardsIt() {
         assertThrows(IllegalArgumentException::class.java) { DriveContracts.validate("clean", mapOf("rid[0]" to "1")) }
         assertEquals(mapOf("rid[0]" to "1", "password" to "secret"), DriveContracts.validate("clean", mapOf("rid[0]" to "1", "password" to "secret", "confirmation" to "永久删除")))
