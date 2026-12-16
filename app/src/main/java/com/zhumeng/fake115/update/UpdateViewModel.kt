@@ -1,6 +1,7 @@
 package com.zhumeng.fake115.update
 
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -33,12 +34,19 @@ data class UpdateState(
 )
 
 class UpdateViewModel(application: Application) : AndroidViewModel(application) {
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mutableState = MutableStateFlow(UpdateState())
     val state = mutableState.asStateFlow()
     init { check(manual = false) }
 
     fun check(manual: Boolean = true) {
         if (state.value.checking || state.value.downloading) return
+        if (!manual) {
+            val lastSuccessCheckMs = prefs.getLong(KEY_LAST_SUCCESS_CHECK_MS, 0L)
+            if (shouldSkipAutoUpdateCheck(lastSuccessCheckMs, System.currentTimeMillis())) {
+                return
+            }
+        }
         mutableState.value = UpdateState(checking = true)
         viewModelScope.launch {
             try {
@@ -55,6 +63,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                         UpdateRelease.parse(JSONObject(response.body.readBoundedUtf8(1_000_000)), BuildConfig.VERSION_CODE, baseUrl)
                     }
                 }
+                prefs.edit().putLong(KEY_LAST_SUCCESS_CHECK_MS, System.currentTimeMillis()).apply()
                 mutableState.value = UpdateState(release = release, message = if (manual && release == null) "暂无可安装的新版本" else null)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
@@ -129,4 +138,21 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         val newSigners = candidate.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
         check(!installedSigners.isNullOrEmpty() && installedSigners == newSigners) { "安装包签名不一致，无法覆盖当前应用；请确认使用相同的发布签名" }
     }
+
+    companion object {
+        private const val PREFS_NAME = "update_prefs"
+        private const val KEY_LAST_SUCCESS_CHECK_MS = "last_success_check_ms"
+    }
+}
+
+internal const val AUTO_UPDATE_CHECK_COOLDOWN_MS = 12L * 60L * 60L * 1000L
+
+internal fun shouldSkipAutoUpdateCheck(
+    lastSuccessCheckMs: Long,
+    nowMs: Long,
+    cooldownMs: Long = AUTO_UPDATE_CHECK_COOLDOWN_MS,
+): Boolean {
+    if (lastSuccessCheckMs <= 0L) return false
+    val elapsed = nowMs - lastSuccessCheckMs
+    return elapsed in 0L until cooldownMs
 }

@@ -1,6 +1,8 @@
 package com.zhumeng.fake115
 
+import com.zhumeng.fake115.update.AUTO_UPDATE_CHECK_COOLDOWN_MS
 import com.zhumeng.fake115.update.UpdateRelease
+import com.zhumeng.fake115.update.shouldSkipAutoUpdateCheck
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -26,5 +28,28 @@ class UpdateReleaseTest {
             val json = release().apply { getJSONObject("release").put(key, value) }
             assertNull(UpdateRelease.parse(json, 1, base))
         }
+    }
+    @Test fun autoUpdateCheckRespects12HourCooldownAndClockSkew() {
+        val lastCheck = 1_700_000_000_000L
+        assertFalse(shouldSkipAutoUpdateCheck(lastSuccessCheckMs = 0L, nowMs = lastCheck))
+        assertTrue(shouldSkipAutoUpdateCheck(lastSuccessCheckMs = lastCheck, nowMs = lastCheck))
+        assertTrue(
+            shouldSkipAutoUpdateCheck(
+                lastSuccessCheckMs = lastCheck,
+                nowMs = lastCheck + AUTO_UPDATE_CHECK_COOLDOWN_MS - 1L,
+            )
+        )
+        assertFalse(
+            shouldSkipAutoUpdateCheck(
+                lastSuccessCheckMs = lastCheck,
+                nowMs = lastCheck + AUTO_UPDATE_CHECK_COOLDOWN_MS,
+            )
+        )
+        assertFalse(
+            shouldSkipAutoUpdateCheck(
+                lastSuccessCheckMs = lastCheck,
+                nowMs = lastCheck - 1_000L,
+            )
+        )
     }
 }

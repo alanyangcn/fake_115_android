@@ -80,6 +80,7 @@ data class LibraryQuery(
     val publisher: String? = null,
     val series: String? = null,
     val fanhaoSeries: String? = null,
+    val skipCount: Boolean = false,
 ) {
     fun toMap(): Map<String, String> {
         return buildMap {
@@ -97,6 +98,7 @@ data class LibraryQuery(
             publisher?.takeIf { it.isNotBlank() }?.let { put("publisher", it) }
             series?.takeIf { it.isNotBlank() }?.let { put("series", it) }
             fanhaoSeries?.takeIf { it.isNotBlank() }?.let { put("fanhaoSeries", it) }
+            if (skipCount) put("skipCount", "1")
         }
     }
 }

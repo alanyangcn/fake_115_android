@@ -5,12 +5,15 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zhumeng.fake115.data.ActressRepository
+import com.zhumeng.fake115.data.AppSettings
 import com.zhumeng.fake115.data.LibraryRepository
+import com.zhumeng.fake115.data.parseLibraryGenres
 import com.zhumeng.fake115.data.suspendRunCatching
 import com.zhumeng.fake115.data.model.FavoriteFilterMode
 import com.zhumeng.fake115.data.model.GenreOption
 import com.zhumeng.fake115.data.model.LibraryMovie
 import com.zhumeng.fake115.data.model.LibraryQuery
+import com.zhumeng.fake115.data.model.LibraryResponse
 import com.zhumeng.fake115.data.model.SortOption
 import com.zhumeng.fake115.data.model.ViewMode
 import kotlinx.coroutines.Job
@@ -23,6 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
 
 data class LibraryUiState(
     val isLoading: Boolean = true,
@@ -35,7 +41,8 @@ data class LibraryUiState(
     val genres: List<GenreOption> = emptyList(),
     val total: Int = 0,
     val page: Int = 1,
-    val limit: Int = 30,
+    val limit: Int = LIBRARY_DEFAULT_PAGE_SIZE,
+    val hasMore: Boolean = false,
     val searchInput: String = "",
     val sortOption: SortOption = SortOption.ReleaseDate,
     val sortOrder: String = "desc",
@@ -50,9 +57,6 @@ data class LibraryUiState(
     val selectedSeries: String? = null,
     val selectedFanhaoSeries: String? = null,
 ) {
-    val hasMore: Boolean
-        get() = movies.size < total
-
     val activeDetailFilterLabel: String?
         get() = when {
             selectedStudio != null -> "制作商：$selectedStudio"
@@ -263,6 +267,7 @@ class LibraryViewModel(
     }
 
     fun refresh() {
+        loadGenresIfNeeded(forceRefresh = true)
         loadLibrary(page = 1, isRefreshing = true, append = false)
     }
 
@@ -434,17 +439,39 @@ class LibraryViewModel(
         loadLibrary(page = 1, isRefreshing = false, append = false)
     }
 
-    private fun loadGenresIfNeeded() {
-        if (genresLoaded) return
+    private fun loadGenresIfNeeded(forceRefresh: Boolean = false) {
+        if (!forceRefresh && genresLoaded) return
+        val baseUrl = AppSettings.getApiBaseUrl(getApplication())
+        val cacheKey = genresCachePrefsKey(baseUrl)
+        if (!forceRefresh) {
+            val cached = decodeGenresCachePayload(
+                raw = prefs.getString(cacheKey, null),
+                nowMs = System.currentTimeMillis(),
+            )
+            if (cached != null) {
+                genresLoaded = true
+                _uiState.update { it.copy(genres = cached) }
+                return
+            }
+        }
         genresLoaded = true
         genresJob?.cancel()
         genresJob = viewModelScope.launch {
             suspendRunCatching { repository.fetchGenres() }
                 .onSuccess { rows ->
-                    _uiState.update { it.copy(genres = rows) }
+                    if (rows.isNotEmpty()) {
+                        prefs.edit()
+                            .putString(cacheKey, encodeGenresCachePayload(rows, System.currentTimeMillis()))
+                            .apply()
+                    }
+                    if (AppSettings.getApiBaseUrl(getApplication()) == baseUrl) {
+                        _uiState.update { it.copy(genres = rows) }
+                    }
                 }
                 .onFailure {
-                    genresLoaded = false
+                    if (_uiState.value.genres.isEmpty()) {
+                        genresLoaded = false
+                    }
                 }
         }
     }
@@ -486,24 +513,28 @@ class LibraryViewModel(
                         publisher = current.selectedPublisher,
                         series = current.selectedSeries,
                         fanhaoSeries = current.selectedFanhaoSeries,
+                        skipCount = append,
                     )
                 )
             }.onSuccess { response ->
                 if (generation != requestGeneration) return@launch
                 _uiState.update {
-                    val mergedMovies = if (append) {
-                        (it.movies + response.videos).distinctBy { movie -> movie.id }
-                    } else {
-                        response.videos
-                    }
+                    val merged = mergeLibraryPage(
+                        currentMovies = it.movies,
+                        currentTotal = it.total,
+                        currentLimit = it.limit,
+                        response = response,
+                        append = append,
+                    )
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
                         isLoadingMore = false,
                         errorMessage = null,
-                        movies = mergedMovies,
-                        total = response.total,
-                        page = response.page,
+                        movies = merged.movies,
+                        total = merged.total,
+                        page = merged.page,
+                        hasMore = merged.hasMore,
                     )
                 }
                 if (!append && !isRefreshing) {
@@ -573,10 +604,87 @@ class LibraryViewModel(
         private const val KEY_VIEW_MODE = "view_mode"
         private const val KEY_PAGE_SIZE = "page_size"
         private const val KEY_SELECTED_ACTRESS = "selected_actress"
-        private const val DEFAULT_PAGE_SIZE = 30
-        private val PAGE_SIZE_OPTIONS = listOf(30, 60, 120)
+        private const val DEFAULT_PAGE_SIZE = LIBRARY_DEFAULT_PAGE_SIZE
+        private val PAGE_SIZE_OPTIONS = LIBRARY_PAGE_SIZE_OPTIONS
         private const val SEARCH_DEBOUNCE_MS = 350L
     }
+}
+
+internal const val LIBRARY_DEFAULT_PAGE_SIZE = 60
+internal val LIBRARY_PAGE_SIZE_OPTIONS = listOf(30, 60, 120)
+internal const val GENRES_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
+
+internal data class LibraryPageMergeResult(
+    val movies: List<LibraryMovie>,
+    val total: Int,
+    val page: Int,
+    val hasMore: Boolean,
+)
+
+internal fun mergeLibraryPage(
+    currentMovies: List<LibraryMovie>,
+    currentTotal: Int,
+    currentLimit: Int,
+    response: LibraryResponse,
+    append: Boolean,
+): LibraryPageMergeResult {
+    val mergedMovies = if (append) {
+        (currentMovies + response.videos).distinctBy { movie -> movie.id }
+    } else {
+        response.videos
+    }
+    val preservedTotal = if (append && response.total <= 0) {
+        currentTotal.coerceAtLeast(0)
+    } else {
+        response.total.coerceAtLeast(0)
+    }
+    val effectiveLimit = response.limit.takeIf { it > 0 } ?: currentLimit.coerceAtLeast(1)
+    val hasMore = if (append && response.total <= 0) {
+        response.videos.size >= effectiveLimit && (preservedTotal <= 0 || mergedMovies.size < preservedTotal)
+    } else {
+        mergedMovies.size < preservedTotal
+    }
+    return LibraryPageMergeResult(
+        movies = mergedMovies,
+        total = preservedTotal,
+        page = response.page,
+        hasMore = hasMore,
+    )
+}
+
+internal fun genresCachePrefsKey(baseUrl: String): String {
+    val normalized = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+    return "genres_cache_v1:$normalized"
+}
+
+internal fun encodeGenresCachePayload(genres: List<GenreOption>, cachedAtMs: Long): String {
+    val array = JSONArray()
+    for (genre in genres) {
+        array.put(
+            JSONObject()
+                .put("id", genre.id)
+                .put("name", genre.name)
+                .put("videoCount", genre.videoCount)
+        )
+    }
+    return JSONObject()
+        .put("cachedAt", cachedAtMs)
+        .put("genres", array)
+        .toString()
+}
+
+internal fun decodeGenresCachePayload(
+    raw: String?,
+    nowMs: Long,
+    ttlMs: Long = GENRES_CACHE_TTL_MS,
+): List<GenreOption>? {
+    if (raw.isNullOrBlank()) return null
+    val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+    val cachedAt = json.optLong("cachedAt", -1L)
+    if (cachedAt <= 0L) return null
+    val age = nowMs - cachedAt
+    if (age < 0L || age >= ttlMs) return null
+    return parseLibraryGenres(json.optJSONArray("genres")).takeIf { it.isNotEmpty() }
 }
 
 enum class LibraryDetailFilterType(val queryKey: String) {
@@ -594,8 +702,8 @@ enum class LibraryDetailFilterType(val queryKey: String) {
     }
 }
 
-private fun nextPageSize(current: Int): Int {
-    val options = listOf(30, 60, 120)
+internal fun nextPageSize(current: Int): Int {
+    val options = LIBRARY_PAGE_SIZE_OPTIONS
     val index = options.indexOf(current)
     return if (index == -1 || index == options.lastIndex) options.first() else options[index + 1]
 }
